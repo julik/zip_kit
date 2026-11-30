@@ -1,5 +1,7 @@
 ## Unreleased
 
+* Stop `FileReader` raising `FileReader::ReadError` on an extra field which ends in alignment padding. Extra fields are a sequence of records - a 2-byte header ID, a 2-byte payload size and that many bytes of payload - but writers which align entries pad the extra field with zero bytes (Android's `zipalign` did, before the tagged `0xD935` alignment extra field), and a remainder of 1 to 3 bytes is too short to parse as a record. The reader now stops parsing at the first thing which cannot be a well-formed record, the way Go's `archive/zip`, Python's `zipfile` and Info-ZIP's `unzip` do. That also covers a record whose declared payload size runs past the end of the extra field, which raised before. Records with header ID 0 are padding as well, since that ID is not assigned to anything, and no longer end up in the parsed extra field table. (#46)
+
 ## 6.4.3
 
 * Move the test suite from RSpec to minitest and run it in parallel, in one forked process per CPU core. Run it with `bundle exec rake test` (it was `rake spec`), and see CONTRIBUTING.md for `TEST_WORKERS` and `SEED`. The `rspec`, `rspec-mocks` and `complexity_assert` development dependencies are gone. Nothing changes for users of the library.
