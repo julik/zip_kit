@@ -483,6 +483,88 @@ class FileReaderTest < TestCase
     assert_equal 1, entries.length
   end
 
+  describe "extra field parsing" do
+    def parse_out_extra_fields(extra_fields_str)
+      ZipKit::FileReader.new.send(:parse_out_extra_fields, extra_fields_str)
+    end
+
+    def extra_field(header_id, payload)
+      [header_id, payload.bytesize].pack("vv") + payload
+    end
+
+    test "parses consecutive extra field records" do
+      extras = extra_field(0x5455, "timestamp") + extra_field(0x0001, "zip64")
+      assert_equal({0x5455 => "timestamp", 0x0001 => "zip64"}, parse_out_extra_fields(extras))
+    end
+
+    test "returns an empty table for an extra field too short to hold a record header" do
+      assert_equal({}, parse_out_extra_fields(""))
+      assert_equal({}, parse_out_extra_fields("\x00\x00".b))
+    end
+
+    test "ignores a trailing remainder too short to hold a record header" do
+      1.upto(3) do |n_padding_bytes|
+        extras = extra_field(0x5455, "timestamp") + ("\x00".b * n_padding_bytes)
+        assert_equal({0x5455 => "timestamp"}, parse_out_extra_fields(extras))
+      end
+    end
+
+    test "ignores alignment padding which parses as records with header ID 0" do
+      extras = ("\x00".b * 8) + extra_field(0x0001, "zip64")
+      assert_equal({0x0001 => "zip64"}, parse_out_extra_fields(extras))
+    end
+
+    test "stops at a record which declares more payload than the extra field has left" do
+      extras = extra_field(0x5455, "timestamp") + [0x7875, 64].pack("vv") + "too short"
+      assert_equal({0x5455 => "timestamp"}, parse_out_extra_fields(extras))
+    end
+
+    test "reads an entry whose local file header extra field ends with alignment padding" do
+      zipfile = StringIO.new
+      ZipKit::ZipWriter.new.write_local_file_header(io: zipfile,
+        filename: "big.bin",
+        compressed_size: 0xFFFFFFFFFF,
+        uncompressed_size: 0xFFFFFFFFF,
+        crc32: 0,
+        gp_flags: 0,
+        mtime: Time.now,
+        storage_mode: 0)
+
+      # Pad the extra field with 2 zero bytes, which is too few to parse as a record
+      header = zipfile.string.dup
+      filename_size, extra_size = header.unpack("@26vv")
+      header[28, 2] = [extra_size + 2].pack("v")
+      header.insert(30 + filename_size + extra_size, "\x00\x00".b)
+
+      recovered_entries = ZipKit::FileReader.read_zip_straight_ahead(io: StringIO.new(header))
+      assert_equal 1, recovered_entries.length
+      entry = recovered_entries.first
+
+      # The Zip64 extra field sits in front of the padding and still gets applied
+      assert_equal 0xFFFFFFFFFF, entry.compressed_size
+      assert_equal 30 + filename_size + extra_size + 2, entry.compressed_data_offset
+    end
+
+    test "reads an archive whose central directory extra field ends with alignment padding" do
+      io = StringIO.new
+      ZipKit::Streamer.open(io) { |zip| zip.write_deflated_file("a.txt") { |sink| sink << "hello" } }
+
+      # Pad the extra field of the only central directory entry with 2 zero bytes,
+      # growing the declared size of the central directory to match
+      zip = io.string.dup
+      eocd_offset = zip.rindex("PK\x05\x06".b)
+      cdir_size, cdir_offset = zip.unpack("@#{eocd_offset + 12}VV")
+      filename_size, extra_size = zip.unpack("@#{cdir_offset + 28}vv")
+      zip[cdir_offset + 30, 2] = [extra_size + 2].pack("v")
+      zip[eocd_offset + 12, 4] = [cdir_size + 2].pack("V")
+      zip.insert(cdir_offset + 46 + filename_size + extra_size, "\x00\x00".b)
+
+      recovered_entries = ZipKit::FileReader.read_zip_structure(io: StringIO.new(zip))
+      assert_equal ["a.txt"], recovered_entries.map(&:filename)
+      assert_equal 5, recovered_entries.first.uncompressed_size
+    end
+  end
+
   test "can handle a Zip64 central directory fields that only contains the required fields (substitutes for standard fields)" do
     # In this example central directory, 2 entries contain Zip64 extra where
     # only the local header offset is set (8 bytes each)

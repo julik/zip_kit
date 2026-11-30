@@ -728,6 +728,10 @@ class ZipKit::FileReader
   # take more than a few hundred bytes, the rest gets read separately if needed
   LOCAL_HEADER_READ_SIZE = 4 * 1024
 
+  # The header of a single extra field record, which precedes its payload
+  SIZE_OF_EXTRA_FIELD_RECORD_HEADER = 2 + # Header ID
+    2 # Size of the record payload
+
   SIZE_OF_USABLE_EOCD_RECORD = 4 + # Signature
     2 + # Number of this disk
     2 + # Number of the disk with the EOCD record
@@ -756,7 +760,8 @@ class ZipKit::FileReader
   private_constant :C_UINT4, :C_UINT2, :C_UINT8, :MAX_END_OF_CENTRAL_DIRECTORY_RECORD_SIZE,
     :LOCAL_HEADER_FIXED_FIELDS_UNPACKSPEC, :SIZE_OF_LOCAL_HEADER_FIXED_FIELDS,
     :CDIR_ENTRY_FIXED_FIELDS_UNPACKSPEC, :SIZE_OF_CDIR_ENTRY_FIXED_FIELDS,
-    :LOCAL_HEADER_READ_SIZE, :SIZE_OF_USABLE_EOCD_RECORD, :MAX_CENTRAL_DIRECTORY_SIZE_ERROR
+    :LOCAL_HEADER_READ_SIZE, :SIZE_OF_USABLE_EOCD_RECORD, :MAX_CENTRAL_DIRECTORY_SIZE_ERROR,
+    :SIZE_OF_EXTRA_FIELD_RECORD_HEADER
 
   # Is provided as a stub to be overridden in a subclass if you need it. Will report
   # during various stages of reading. The log message is contained in the return value
@@ -766,15 +771,63 @@ class ZipKit::FileReader
     # $stderr.puts(yield)
   end
 
+  # Extra fields are, per APPNOTE 4.5.1, a flat sequence of records - each one a 2-byte
+  # header ID, a 2-byte length of the record payload, and then that many bytes of payload.
+  # The spec makes no provision for padding or filler bytes between the records, but ZIP
+  # files in the wild do contain them. The best known source is entry alignment: Android's
+  # `zipalign` used to pad the extra field of the local file header with zero bytes to push
+  # the compressed data onto a 4-byte boundary (the tagged alignment extra field, 0xD935,
+  # only arrived later with `apksigner`). Padding to 4 bytes happens to be harmless for us,
+  # since 4 zero bytes parse as a record with header ID 0 and an empty payload - but padding
+  # to any other boundary leaves a remainder too short to be a record header, and a record
+  # whose declared payload length runs past the end of the extra field is just as possible.
+  #
+  # Other implementations treat the extra field as advisory and stop parsing instead of
+  # rejecting the archive:
+  #
+  # * Go's `archive/zip` loops `for len(extra) >= 4` and breaks out of it when a record
+  #   declares more payload than is left, under the comment "Other zip authors might not
+  #   even follow the basic format, and we'll just ignore the Extra content in that case"
+  # * Python's `zipfile` loops `while len(extra) >= 4` (it does raise `BadZipFile` on a
+  #   payload length which overruns the field, however)
+  # * Info-ZIP's `unzip` loops while at least `EB_HEADSIZE` bytes remain
+  #
+  # So do we: we stop at the first thing which cannot be a well-formed record. This can
+  # never lose us a record we would otherwise have recognised, as what we skip is by
+  # definition too short to be one.
   def parse_out_extra_fields(extra_fields_str)
     extra_table = {}
     extras_buf = StringIO.new(extra_fields_str)
-    until extras_buf.eof?
+    while (bytes_left = extras_buf.size - extras_buf.pos) >= SIZE_OF_EXTRA_FIELD_RECORD_HEADER
       extra_id = read_2b(extras_buf)
       extra_size = read_2b(extras_buf)
+
+      payload_bytes_left = bytes_left - SIZE_OF_EXTRA_FIELD_RECORD_HEADER
+      if extra_size > payload_bytes_left
+        log do
+          "Extra field 0x%04X declares %d bytes of data but only %d bytes of the extra field remain - ignoring the last %d bytes" %
+            [extra_id, extra_size, payload_bytes_left, bytes_left]
+        end
+        break
+      end
+
       extra_contents = read_n(extras_buf, extra_size)
+
+      # Header ID 0 is not assigned to anything in APPNOTE 4.5.2, and the IDs that are
+      # assigned are all non-zero - so a record with that ID is alignment padding rather
+      # than something we could ever want to look up.
+      if extra_id == 0
+        log { "Skipping %d bytes of padding in the extra field" % (SIZE_OF_EXTRA_FIELD_RECORD_HEADER + extra_size) }
+        next
+      end
+
       extra_table[extra_id] = extra_contents
     end
+
+    if (trailing_bytes = extras_buf.size - extras_buf.pos) > 0 && trailing_bytes < SIZE_OF_EXTRA_FIELD_RECORD_HEADER
+      log { "Ignoring %d trailing bytes of the extra field, too few for an extra field record header" % trailing_bytes }
+    end
+
     extra_table
   end
 end
