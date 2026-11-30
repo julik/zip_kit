@@ -519,6 +519,17 @@ class FileReaderTest < TestCase
       assert_equal({0x5455 => "timestamp"}, parse_out_extra_fields(extras))
     end
 
+    test "stops at a run of 0xFF bytes, which can never be a well-formed record" do
+      # A record with header ID 0xFFFF declares a payload of 65535 bytes, and the extra
+      # field is length-prefixed with 2 bytes - so such a record needs 65539 bytes and
+      # can never fit, wherever it sits. No need to treat 0xFFFF as padding separately.
+      extras = extra_field(0x5455, "timestamp") + ("\xFF".b * 4)
+      assert_equal({0x5455 => "timestamp"}, parse_out_extra_fields(extras))
+
+      assert_equal({}, parse_out_extra_fields("\xFF".b * 4))
+      assert_equal({}, parse_out_extra_fields("\xFF".b * 2))
+    end
+
     test "reads an entry whose local file header extra field ends with alignment padding" do
       zipfile = StringIO.new
       ZipKit::ZipWriter.new.write_local_file_header(io: zipfile,
