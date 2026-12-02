@@ -37,12 +37,31 @@
 # one for directories and one for files. It will raise a `Conflict` exception if there are
 # files clobbering one another, or in case files collide with directories.
 class ZipKit::PathSet
+  # Raised when a path cannot be added because it collides with a path already in the set
   class Conflict < StandardError
+    # @return [String, nil] the path which was being added
+    attr_reader :path
+
+    # @return [String, nil] the path already in the set which `path` collides with. It is the
+    #   same as `path` when the very same path is already taken, and is one of the ancestors of
+    #   `path` when one of the directories `path` would get placed in is already a file
+    attr_reader :conflicting_path
+
+    # @param message[String, nil] the error message
+    # @param path[String, nil] the path which was being added
+    # @param conflicting_path[String, nil] the path already in the set which `path` collides with
+    def initialize(message = nil, path: nil, conflicting_path: nil)
+      @path = path
+      @conflicting_path = conflicting_path
+      super(message)
+    end
   end
 
+  # Raised when a file is added at a path which is already a directory
   class FileClobbersDirectory < Conflict
   end
 
+  # Raised when a directory is needed at a path which is already a file
   class DirectoryClobbersFile < Conflict
   end
 
@@ -57,27 +76,10 @@ class ZipKit::PathSet
   # will add "dir", "dir/dir2", "dir/dir2/dir3".
   #
   # @param path[String] the path to the directory to add
+  # @raise [DirectoryClobbersFile] if the directory or one of its ancestors is already a file
   # @return [void]
   def add_directory_path(path)
-    path_and_ancestors(path).each do |parent_directory_path|
-      if @known_files.include?(parent_directory_path)
-        # Have to use the old-fashioned heredocs because ZipKit
-        # aims to be compatible with MRI 2.1+ syntax, and squiggly
-        # heredoc is only available starting 2.3+
-        error_message = <<~ERR
-          The path #{parent_directory_path.inspect} which has to be added
-          as a directory is already used for a file.
-
-          The directory at this path would get created implicitly
-          to produce #{path.inspect} during decompresison.
-
-          This would make some archive utilities refuse to open
-          the ZIP.
-        ERR
-        raise DirectoryClobbersFile, error_message
-      end
-      @known_directories << parent_directory_path
-    end
+    add_directory_and_ancestors(path, added_path: path)
   end
 
   # Adds a file path to the set of known paths, including
@@ -89,33 +91,25 @@ class ZipKit::PathSet
   #    add_file_path("dir/dir2/file.doc")
   # will add "dir" and "dir/dir2" as directories, "dir/dir2/dir3".
   #
-  # @param file_path[String] the path to the directory to add
+  # @param file_path[String] the path to the file to add
+  # @raise [Conflict] if the same file has already been added
+  # @raise [FileClobbersDirectory] if the path is already a directory
+  # @raise [DirectoryClobbersFile] if one of the directories the file is in is already a file
   # @return [void]
   def add_file_path(file_path)
     if @known_files.include?(file_path)
-      error_message = <<~ERR
-        The file at #{file_path.inspect} has already been included
-        in the archive. Adding it the second time would cause
-        the first file to be overwritten during unarchiving, and
-        could also get the archive flagged as invalid.
-      ERR
-      raise Conflict, error_message
+      message = "#{file_path.inspect} is already a file in the archive, so it cannot be added again"
+      raise Conflict.new(message, path: file_path, conflicting_path: file_path)
     end
 
     if @known_directories.include?(file_path)
-      error_message = <<~ERR
-        The path #{file_path.inspect} is already used for
-        a directory, but you are trying to add it as a file.
-
-        This would make some archive utilities refuse
-        to open the ZIP.
-      ERR
-      raise FileClobbersDirectory, error_message
+      message = "#{file_path.inspect} is already a directory in the archive, so it cannot be added as a file"
+      raise FileClobbersDirectory.new(message, path: file_path, conflicting_path: file_path)
     end
 
     # Add all the directories which this file is contained in
     *dir_components, _file_name = non_empty_path_components(file_path)
-    add_directory_path(dir_components.join("/"))
+    add_directory_and_ancestors(dir_components.join("/"), added_path: file_path)
 
     # ...and then the file itself
     @known_files << file_path
@@ -149,6 +143,20 @@ class ZipKit::PathSet
   end
 
   private
+
+  def add_directory_and_ancestors(directory_path, added_path:)
+    path_and_ancestors(directory_path).each do |parent_directory_path|
+      if @known_files.include?(parent_directory_path)
+        message = if parent_directory_path == non_empty_path_components(added_path).join("/")
+          "#{parent_directory_path.inspect} is already a file in the archive, so it cannot be added as a directory"
+        else
+          "#{parent_directory_path.inspect} is already a file in the archive, so #{added_path.inspect} cannot be placed inside it"
+        end
+        raise DirectoryClobbersFile.new(message, path: added_path, conflicting_path: parent_directory_path)
+      end
+      @known_directories << parent_directory_path
+    end
+  end
 
   def non_empty_path_components(path)
     path.split("/").reject(&:empty?)
