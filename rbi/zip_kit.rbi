@@ -63,7 +63,7 @@ module ZipKit
     #    add_file_path("dir/dir2/file.doc")
     # will add "dir" and "dir/dir2" as directories, "dir/dir2/dir3".
     # 
-    # _@param_ `file_path` — the path to the directory to add
+    # _@param_ `file_path` — the path to the file to add
     sig { params(file_path: String).void }
     def add_file_path(file_path); end
 
@@ -83,6 +83,12 @@ module ZipKit
     sig { params(path_in_archive: T.untyped).void }
     def add_directory_or_file_path(path_in_archive); end
 
+    # sord omit - no YARD type given for "directory_path", using untyped
+    # sord omit - no YARD type given for "added_path:", using untyped
+    # sord omit - no YARD return type given, using untyped
+    sig { params(directory_path: T.untyped, added_path: T.untyped).returns(T.untyped) }
+    def add_directory_and_ancestors(directory_path, added_path:); end
+
     # sord omit - no YARD type given for "path", using untyped
     # sord omit - no YARD return type given, using untyped
     sig { params(path: T.untyped).returns(T.untyped) }
@@ -93,12 +99,32 @@ module ZipKit
     sig { params(path: T.untyped).returns(T.untyped) }
     def path_and_ancestors(path); end
 
+    # Raised when a path cannot be added because it collides with a path already in the set
     class Conflict < StandardError
+      # _@param_ `message` — the error message
+      # 
+      # _@param_ `path` — the path which was being added
+      # 
+      # _@param_ `conflicting_path` — the path already in the set which `path` collides with
+      sig { params(message: T.nilable(String), path: T.nilable(String), conflicting_path: T.nilable(String)).void }
+      def initialize(message = nil, path: nil, conflicting_path: nil); end
+
+      # _@return_ — the path which was being added
+      sig { returns(T.nilable(String)) }
+      attr_reader :path
+
+      # _@return_ — the path already in the set which `path` collides with. It is the
+      # same as `path` when the very same path is already taken, and is one of the ancestors of
+      # `path` when one of the directories `path` would get placed in is already a file
+      sig { returns(T.nilable(String)) }
+      attr_reader :conflicting_path
     end
 
+    # Raised when a file is added at a path which is already a directory
     class FileClobbersDirectory < ZipKit::PathSet::Conflict
     end
 
+    # Raised when a directory is needed at a path which is already a file
     class DirectoryClobbersFile < ZipKit::PathSet::Conflict
     end
   end
@@ -1391,6 +1417,8 @@ end, T.untyped)
 0xFFFF, T.untyped)
     MAX_CENTRAL_DIRECTORY_SIZE_ERROR = T.let(0xFFFF, T.untyped)
     LOCAL_HEADER_READ_SIZE = T.let(4 * 1024, T.untyped)
+    SIZE_OF_EXTRA_FIELD_RECORD_HEADER = T.let(2 + # Header ID
+2, T.untyped)
     SIZE_OF_USABLE_EOCD_RECORD = T.let(4 + # Signature
 2 + # Number of this disk
 2 + # Number of the disk with the EOCD record
@@ -1619,6 +1647,30 @@ end, T.untyped)
 
     # sord omit - no YARD type given for "extra_fields_str", using untyped
     # sord omit - no YARD return type given, using untyped
+    # Extra fields are, per APPNOTE 4.5.1, a flat sequence of records - each one a 2-byte
+    # header ID, a 2-byte length of the record payload, and then that many bytes of payload.
+    # The spec makes no provision for padding or filler bytes between the records, but ZIP
+    # files in the wild do contain them. The best known source is entry alignment: Android's
+    # `zipalign` used to pad the extra field of the local file header with zero bytes to push
+    # the compressed data onto a 4-byte boundary (the tagged alignment extra field, 0xD935,
+    # only arrived later with `apksigner`). Padding to 4 bytes happens to be harmless for us,
+    # since 4 zero bytes parse as a record with header ID 0 and an empty payload - but padding
+    # to any other boundary leaves a remainder too short to be a record header, and a record
+    # whose declared payload length runs past the end of the extra field is just as possible.
+    # 
+    # Other implementations treat the extra field as advisory and stop parsing instead of
+    # rejecting the archive:
+    # 
+    # * Go's `archive/zip` loops `for len(extra) >= 4` and breaks out of it when a record
+    #   declares more payload than is left, under the comment "Other zip authors might not
+    #   even follow the basic format, and we'll just ignore the Extra content in that case"
+    # * Python's `zipfile` loops `while len(extra) >= 4` (it does raise `BadZipFile` on a
+    #   payload length which overruns the field, however)
+    # * Info-ZIP's `unzip` loops while at least `EB_HEADSIZE` bytes remain
+    # 
+    # So do we: we stop at the first thing which cannot be a well-formed record. This can
+    # never lose us a record we would otherwise have recognised, as what we skip is by
+    # definition too short to be one.
     sig { params(extra_fields_str: T.untyped).returns(T.untyped) }
     def parse_out_extra_fields(extra_fields_str); end
 
