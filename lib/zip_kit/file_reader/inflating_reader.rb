@@ -40,8 +40,9 @@ class ZipKit::FileReader::InflatingReader
       inflated << chunk
     end
     @zlib_inflater.inflate(compressed_chunk, &append)
-    # zlib can still have output pending when it runs out of input
-    @zlib_inflater.finish(&append) if @already_read == @compressed_data_size
+    # zlib can still have output pending when it runs out of input. But once it is done `finish`
+    # would output whatever comes after the deflated data
+    @zlib_inflater.finish(&append) if @already_read == @compressed_data_size && !eof?
     inflated
   end
 

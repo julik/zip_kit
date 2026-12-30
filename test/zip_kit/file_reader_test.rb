@@ -297,6 +297,20 @@ class FileReaderTest < TestCase
       end
     end
 
+    test "leaves out what comes after the end of the deflated data" do
+      contents = "hello " * 3000
+      compressed = Zlib::Deflate.new(Zlib::DEFAULT_COMPRESSION, -Zlib::MAX_WBITS).deflate(contents, Zlib::FINISH) + "junk"
+      zipfile = StringIO.new
+      ZipKit::Streamer.open(zipfile) do |zip|
+        zip.add_deflated_entry(filename: "a.txt", compressed_size: compressed.bytesize, uncompressed_size: contents.bytesize, crc32: Zlib.crc32(contents))
+        zip << compressed
+      end
+
+      reader = ZipKit::FileReader.read_zip_structure(io: zipfile).first.extractor_from(zipfile)
+      assert_equal contents, reader.extract
+      assert_predicate reader, :eof?
+    end
+
     test "raises if the deflated data is cut short" do
       contents = Random.new(1).bytes(1024)
       compressed = Zlib::Deflate.new(Zlib::DEFAULT_COMPRESSION, -Zlib::MAX_WBITS).deflate(contents, Zlib::FINISH).byteslice(0, 512)
