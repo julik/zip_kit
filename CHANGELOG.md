@@ -1,5 +1,9 @@
 ## Unreleased
 
+## 6.5.1
+
+* Make `FileReader` extract highly compressible deflated entries in full. The reader stopped once it had read all of the compressed data, but zlib can still have output pending at that point - so the last part of the entry went missing and `extract` returned `nil` without `eof?` ever becoming `true`. For an entry of 16500 zero bytes that was all of it. Nothing was raised, so if you have extracted such entries by calling `extract` until it returns `nil`, compare the size of what you have got with `uncompressed_size`. (#50)
+
 ## 6.5.0
 
 * Give `PathSet::Conflict` (and so `PathSet::FileClobbersDirectory` and `PathSet::DirectoryClobbersFile`) the `path` and `conflicting_path` readers. `path` is the path which was being added, and `conflicting_path` is the path already in the archive it collides with. They differ when the conflict is with one of the directories the new path goes into: after adding the file `about`, adding `about/index.html` raises `DirectoryClobbersFile` with `path` of `"about/index.html"` and `conflicting_path` of `"about"`, so you no longer need to keep your own list of paths to tell which entry is at fault. The messages are now one line naming both paths, like `"about" is already a file in the archive, so "about/index.html" cannot be placed inside it`. If you match on the old message text, match on the class and the readers instead. `Conflict.new(message)` still works. (#47)
