@@ -23,7 +23,10 @@ class ZipKit::FileReader::StoredReader
 
     compressed_chunk = @io.read(n_bytes)
 
-    return if compressed_chunk.nil?
+    # Must raise, since a caller looping until `eof?` would never stop otherwise
+    if compressed_chunk.nil?
+      raise ZipKit::FileReader::ReadError, "The stored data of the entry ends prematurely, after #{@already_read} bytes"
+    end
 
     @already_read += compressed_chunk.bytesize
     compressed_chunk

@@ -1,0 +1,94 @@
+# frozen_string_literal: true
+
+# Decides which safety checks {ZipKit::FileReader} performs on an archive. All of the checks are on by
+# default. You configure them with the `validate:` option of the reading methods:
+#
+#     FileReader.read_zip_structure(io: f)                                         # everything on
+#     FileReader.read_zip_structure(io: f, validate: false)                        # everything off
+#     FileReader.read_zip_structure(io: f, validate: {symlinks: false})            # all but one
+#     FileReader.read_zip_structure(io: f, validate: {max_compression_ratio: 900}) # a different limit
+#
+# ## Checks (`true` or `false`)
+#
+# * `overlaps` - entries may not share bytes with each other or with the central directory
+# * `sizes` - the declared sizes must be possible, and must match what the entry contains
+# * `central_directory` - there must be just one central directory which leads to files in the archive, and it must
+#    have enough room for the declared number of entries. Archives stored inside of the archive do not count
+# * `paths` - filenames must be relative, without traversal, control characters or backslashes
+# * `filename_encoding` - filenames must be ASCII or valid UTF-8, whether they are flagged as UTF-8 or not (archives
+#    made on macOS do not have the flag). Turn this off to accept archives which use legacy encodings, the `paths`
+#    check still applies to those
+# * `duplicate_paths` - no two entries may unpack to the same path, or need a file to be a directory
+# * `symlinks` - no entry may be a symbolic link
+# * `permissions` - no setuid, setgid or sticky bits, and no devices, sockets or pipes
+#
+# All of these are about things which can harm the reader, or the code which extracts the files. If something is
+# odd but harmless to us it gets reported as an {ZipKit::FileReader::Anomaly} instead.
+#
+# ## Limits (a number, or `nil` for no limit)
+#
+# * `max_compression_ratio` - how many times larger the uncompressed data may be than the compressed data
+# * `compression_ratio_threshold` - the ratio only gets checked above this many uncompressed bytes, since
+#    small files which compress extremely well are both common and harmless
+# * `max_entries` - how many entries the archive may have
+# * `max_total_uncompressed_size` - how many bytes all the entries may take when uncompressed. There is no
+#    limit by default, set it to the amount of storage you are prepared to spend
+class ZipKit::FileReader::Validation
+  CHECKS = {
+    overlaps: true,
+    sizes: true,
+    central_directory: true,
+    paths: true,
+    filename_encoding: true,
+    duplicate_paths: true,
+    symlinks: true,
+    permissions: true
+  }.freeze
+
+  LIMITS = {
+    max_compression_ratio: 200,
+    compression_ratio_threshold: 100 * 1024 * 1024,
+    max_entries: 500_000,
+    max_total_uncompressed_size: nil
+  }.freeze
+
+  # @param option[Boolean, Hash, Validation] the value of the `validate:` option
+  # @return [Validation]
+  def self.from(option)
+    case option
+    when self then option
+    when true then new
+    when false then new(**CHECKS.transform_values { false }, **LIMITS.transform_values { nil })
+    when Hash then new(**option)
+    else
+      raise ArgumentError, "validate: must be true, false or a Hash of options, but was #{option.inspect}"
+    end
+  end
+
+  def initialize(**options)
+    unknown = options.keys - CHECKS.keys - LIMITS.keys
+    if unknown.any?
+      raise ArgumentError, "Unknown validation(s) #{unknown.inspect}, available are #{(CHECKS.keys + LIMITS.keys).inspect}"
+    end
+
+    options.each do |name, value|
+      next if CHECKS.key?(name) ? [true, false].include?(value) : (value.nil? || (value.is_a?(Numeric) && value >= 0))
+      raise ArgumentError, "#{name} must be #{CHECKS.key?(name) ? "true or false" : "a non-negative number or nil"}, but was #{value.inspect}"
+    end
+
+    @options = CHECKS.merge(LIMITS).merge(options).freeze
+    freeze
+  end
+
+  # @param check_name[Symbol] one of the checks
+  # @return [Boolean] whether the check has to be performed
+  def check?(check_name)
+    @options.fetch(check_name)
+  end
+
+  # @param limit_name[Symbol] one of the limits
+  # @return [Numeric, nil] the limit, or nil if there is none
+  def limit(limit_name)
+    @options.fetch(limit_name)
+  end
+end

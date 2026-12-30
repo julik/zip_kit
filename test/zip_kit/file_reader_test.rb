@@ -1,4 +1,5 @@
 require "test_helper"
+require "timeout"
 
 class FileReaderTest < TestCase
   context "with a file without EOCD" do
@@ -69,7 +70,7 @@ class FileReaderTest < TestCase
         crc32: 0,
         gp_flags: 0,
         mtime: Time.now,
-        storage_mode: 0)
+        storage_mode: 8)
       zipfile.rewind
       recovered_entries = ZipKit::FileReader.read_zip_straight_ahead(io: zipfile)
       assert_equal 1, recovered_entries.length
@@ -178,7 +179,7 @@ class FileReaderTest < TestCase
 
     test "raises a ReadError" do
       assert_raises(ZipKit::FileReader::ReadError) do
-        ZipKit::FileReader.read_zip_structure(io: zip_with_local_header_offset(2**64 - 1))
+        ZipKit::FileReader.read_zip_structure(io: zip_with_local_header_offset(2**64 - 1), validate: false)
       end
     end
   end
@@ -245,6 +246,22 @@ class FileReaderTest < TestCase
       end
       assert_operator extracted_bytes, :<=, 1024
       assert_kind_of ZipKit::FileReader::InvalidStructure, error
+    end
+  end
+
+  context "with a deflated entry where zlib has output pending once it is out of input" do
+    test "reads all of the entry and reaches the end" do
+      contents = "a" * ((16 * 1024) + 1)
+      zipfile = StringIO.new
+      ZipKit::Streamer.open(zipfile) { |zip| zip.write_deflated_file("a.txt") { |sink| sink << contents } }
+      entry = ZipKit::FileReader.read_zip_structure(io: zipfile).first
+
+      [nil, 1, 7, 1024].each do |n_bytes|
+        reader = entry.extractor_from(zipfile)
+        readback = +""
+        Timeout.timeout(5) { readback << reader.extract(n_bytes) until reader.eof? }
+        assert_equal contents, readback
+      end
     end
   end
 
@@ -529,7 +546,8 @@ class FileReaderTest < TestCase
       comment: evil_str)
 
     z.rewind
-    entries = ZipKit::FileReader.read_zip_structure(io: z)
+    # The signature contains control characters, which are not permitted in filenames
+    entries = ZipKit::FileReader.read_zip_structure(io: z, validate: {paths: false})
     assert_equal 1, entries.length
   end
 
@@ -589,7 +607,7 @@ class FileReaderTest < TestCase
         crc32: 0,
         gp_flags: 0,
         mtime: Time.now,
-        storage_mode: 0)
+        storage_mode: 8)
 
       # Pad the extra field with 2 zero bytes, which is too few to parse as a record
       header = zipfile.string.b
