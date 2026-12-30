@@ -17,6 +17,7 @@ module ZipKit
   autoload :UniquifyFilename, File.dirname(__FILE__) + "/zip_kit/uniquify_filename.rb"
   autoload :SizeEstimator, File.dirname(__FILE__) + "/zip_kit/size_estimator.rb"
   autoload :Streamer, File.dirname(__FILE__) + "/zip_kit/streamer.rb"
+  autoload :NFD, File.dirname(__FILE__) + "/zip_kit/nfd.rb"
   autoload :PathSet, File.dirname(__FILE__) + "/zip_kit/path_set.rb"
   autoload :StreamCRC32, File.dirname(__FILE__) + "/zip_kit/stream_crc32.rb"
   autoload :BlockWrite, File.dirname(__FILE__) + "/zip_kit/block_write.rb"
