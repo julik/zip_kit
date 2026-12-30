@@ -865,7 +865,10 @@ class ZipKit::FileReader
   # Without a comment of the right size the signature alone proves nothing, so only accept
   # a record which leads to a central directory
   def find_damaged_eocd_offset(io, tail, tail_offset, detector)
-    eocd_offsets = all_indices_of_substr_in_str([0x06054b50].pack("V"), tail).map { |idx| tail_offset + idx }
+    # With Zip64 a record can lead to a central directory even if all but its signature is missing
+    eocd_offsets = all_indices_of_substr_in_str([0x06054b50].pack("V"), tail)
+      .select { |idx| idx + SIZE_OF_USABLE_EOCD_RECORD <= tail.bytesize }
+      .map { |idx| tail_offset + idx }
     usable = eocd_offsets.last(MAX_EOCD_CANDIDATES).select { |offset| eocd_leads_to_central_directory?(io, offset) }
     raise MissingEOCD if usable.empty?
 

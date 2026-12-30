@@ -302,6 +302,25 @@ class FileReaderTest < TestCase
       end
     end
 
+    test "reads a Zip64 archive only if no more than the comment size is missing" do
+      zip = zip_with_files
+      eocd_offset = zip.bytesize - 22
+      cdir_size, cdir_offset = zip.byteslice(eocd_offset + 12, 8).unpack("VV")
+      zip64 = zip.byteslice(0, eocd_offset) +
+        [0x06064b50, 44, 45, 45, 0, 0, 2, 2, cdir_size, cdir_offset].pack("VQ<vvVVQ<Q<Q<Q<") +
+        [0x07064b50, 0, eocd_offset, 1].pack("VVQ<V") +
+        [0x06054b50, 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0].pack("VvvvvVVv")
+
+      assert_reads_damaged zip64 + "junk".b
+      assert_reads_damaged zip64.byteslice(0..-3)
+      # The Zip64 record is intact, so these still lead to the central directory
+      (3..18).each do |n_missing|
+        assert_raises(ZipKit::FileReader::MissingEOCD) do
+          ZipKit::FileReader.read_zip_structure(io: StringIO.new(zip64.byteslice(0, zip64.bytesize - n_missing)))
+        end
+      end
+    end
+
     test "does not use the EOCD record of a stored archive if the outer one is cut short" do
       buf = StringIO.new
       ZipKit::Streamer.open(buf) { |zip| zip.write_stored_file("inner.zip") { |sink| sink << zip_with_files } }
