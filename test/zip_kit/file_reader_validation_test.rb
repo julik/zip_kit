@@ -245,7 +245,7 @@ class FileReaderValidationTest < TestCase
       end
     end
 
-    test "raises right away for empty entries, since there is nothing to extract" do
+    test "raises for an empty entry with a nonzero CRC32, even though extract never gets called" do
       io = zip_with_all_kinds_of_entries
       ZipKit::FileReader.read_zip_structure(io: io).last(2).each do |entry|
         entry.compressed_size = 0 # "deflated-empty" has a deflate stream which is empty
@@ -527,6 +527,19 @@ class FileReaderValidationTest < TestCase
       zip[eocd_at + 16, 4] = [cdir_at].pack("V")
 
       assert_equal ["a.txt"], ZipKit::FileReader.read_zip_structure(io: StringIO.new(zip)).map(&:filename)
+    end
+
+    test "reads and extracts empty files, such as lock files" do
+      out = StringIO.new
+      ZipKit::Streamer.open(out) do |zip|
+        zip.add_stored_entry(filename: ".lock", size: 0, crc32: 0)
+        zip.write_stored_file("dir/.keep") { |sink| }
+        zip.write_deflated_file("dir/deflated.lock") { |sink| }
+      end
+      entries = ZipKit::FileReader.read_zip_structure(io: out, anomalies: (anomalies = []))
+      assert_equal [".lock", "dir/.keep", "dir/deflated.lock"], entries.map(&:filename)
+      assert_equal ["", "", ""], entries.map { |e| extract(e, out) }
+      assert_empty anomalies
     end
 
     test "reads empty entries and an empty archive" do
