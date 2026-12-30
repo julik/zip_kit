@@ -54,6 +54,8 @@
 # * `:multiple_eocd_records`, `:zip64_eocd_mismatch`, `:excess_central_directory_entries`, `:local_header_mismatch`,
 #   `:unicode_path_mismatch`, `:entry_type_mismatch`, `:directory_with_contents`, `:invisible_characters`,
 #   `:similar_filenames`, `:unportable_filename`, `:excess_compressed_data`, `:incomplete_recovery`
+# * `:symlink` - an entry is a symlink. Zipped macOS applications have these. If you do not expect any, refuse them
+#   with `SanityCheck.default.raise_on(:symlink)`
 class ZipKit::FileReader::SanityCheck
   Anomaly = ZipKit::FileReader::Anomaly
 

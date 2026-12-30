@@ -30,7 +30,8 @@ require "stringio"
 # * An archive can contain symlinks and devices, and files which want to be setuid. The reader does not refuse those,
 #   and they are harmless if you extract them as if they were files. But if you want to recreate them, look at the entry
 #   first - see {ZipEntry#symlink?}, {ZipEntry#special_file?} and {ZipEntry#special_permissions?} - and use
-#   {SymlinkResolver} to make sure that a symlink does not lead outside of the archive.
+#   {SymlinkResolver} to make sure that a symlink does not lead outside of the archive. If you do not expect any symlinks,
+#   refuse them with `SanityCheck.default.raise_on(:symlink)`.
 #
 # ## Usage
 #

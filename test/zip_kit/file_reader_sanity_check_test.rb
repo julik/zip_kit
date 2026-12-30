@@ -95,6 +95,18 @@ class FileReaderSanityCheckTest < TestCase
     end
   end
 
+  test "can refuse symlinks, which only get recorded by default" do
+    File.open(File.expand_path("evil_zips/paths/symlink.zip", __dir__), "rb") do |f|
+      archive = ZipKit::FileReader.read_zip_structure(io: f)
+      assert_equal [[:symlink, "link"]], archive.anomalies.map { |anomaly| [anomaly.kind, anomaly.entry.filename] }
+
+      error = assert_raises(ZipKit::FileReader::SuspiciousArchive) do
+        ZipKit::FileReader.read_zip_structure(io: f, validate: SanityCheck.default.raise_on(:symlink))
+      end
+      assert_equal [:symlink, "link"], [error.kind, error.entry.filename]
+    end
+  end
+
   test "has a documented name for every anomaly" do
     documentation = File.read(File.expand_path("../../lib/zip_kit/file_reader/sanity_check.rb", __dir__))
     (Anomaly.constants.map { |name| Anomaly.const_get(name) }.grep(Class) - [Anomaly::UnsafeSymlink]).each do |anomaly_class|

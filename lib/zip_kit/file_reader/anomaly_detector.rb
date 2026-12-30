@@ -39,6 +39,7 @@ class ZipKit::FileReader::AnomalyDetector
     Anomaly::UnknownFilenameEncoding,
     Anomaly::WriteThroughSymlink,
     Anomaly::ConflictingPaths,
+    Anomaly::Symlink,
     Anomaly::EntryTypeMismatch,
     Anomaly::DirectoryWithContents,
     Anomaly::UnicodePathMismatch,

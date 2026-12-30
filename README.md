@@ -301,7 +301,8 @@ archive.anomalies.each { |anomaly| logger.info(anomaly.message) }
 archive.anomalies.grep(ZipKit::FileReader::Anomaly::LocalHeaderMismatch).map(&:entry)
 ```
 
-Symlinks get read like all the other entries, so check before you extract. If you want to recreate them, the `SymlinkResolver`
+Symlinks get read like all the other entries, so check before you extract. If you do not expect any, refuse the
+archive with `SanityCheck.default.raise_on(:symlink)`. If you want to recreate them, the `SymlinkResolver`
 tells where they lead and raises `UnsafeSymlink` if that is not a file or a directory in the same archive:
 
 ```ruby
