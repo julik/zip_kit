@@ -16,13 +16,13 @@
 # To add an anomaly, create a subclass and add it to the list for the stage of reading where everything
 # it needs is available (see {ZipKit::FileReader::AnomalyDetector}).
 class ZipKit::FileReader::Anomaly
-  MAX_QUOTED_BYTES = 128
+  MAX_QUOTED_CHARACTERS = 128
 
   # Characters which `inspect` leaves as they are, but which would garble our message or can't be seen in it: C1 controls,
   # the line and paragraph separators, text direction controls and zero-width characters
   INVISIBLE_CHARACTERS = /[\u0080-\u009F\u2028\u2029\u202A-\u202E\u2066-\u2069\u200B\u2060\uFEFF]/
 
-  private_constant :MAX_QUOTED_BYTES, :INVISIBLE_CHARACTERS
+  private_constant :MAX_QUOTED_CHARACTERS, :INVISIBLE_CHARACTERS
 
   # @return [String] what is wrong, and what the attack would be if there is one
   attr_reader :message
@@ -76,15 +76,15 @@ class ZipKit::FileReader::Anomaly
       [].tap { |found| detect(**facts) { |anomaly| found << anomaly } }
     end
 
-    # Formats a filename for use in a message. The length gets limited, since a filename can take up to 64 KB
+    # Formats a filename for use in a message. What is not valid UTF-8 gets replaced with U+FFFD, so that the message can
+    # be logged or stored. The length gets limited, since a filename can take up to 64 KB
     #
     # @param filename[String]
     # @return [String]
     def quote(filename)
-      excerpt = filename.byteslice(0, MAX_QUOTED_BYTES).force_encoding(Encoding::UTF_8)
-      excerpt.force_encoding(Encoding::BINARY) unless excerpt.valid_encoding?
-      quoted = excerpt.inspect.gsub(INVISIBLE_CHARACTERS) { |character| "\\u%04X" % character.ord }
-      return quoted if filename.bytesize <= MAX_QUOTED_BYTES
+      scrubbed = filename.dup.force_encoding(Encoding::UTF_8).scrub("\uFFFD")
+      quoted = scrubbed[0, MAX_QUOTED_CHARACTERS].inspect.gsub(INVISIBLE_CHARACTERS) { |character| "\\u%04X" % character.ord }
+      return quoted if scrubbed.length <= MAX_QUOTED_CHARACTERS
       "#{quoted}... (#{filename.bytesize} bytes)"
     end
 

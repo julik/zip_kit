@@ -511,6 +511,25 @@ class FileReaderAnomaliesTest < TestCase
     end
   end
 
+  test "quotes filenames as valid UTF-8 whatever is in them" do
+    {
+      "a.txt" => '"a.txt"', "\u00E9.txt" => "\"\u00E9.txt\"", "\u00E9\xE9.txt" => "\"\u00E9\uFFFD.txt\"", "\xFF\xFE" => "\"\uFFFD\uFFFD\"",
+      "\xED\xA0\x80" => "\"\uFFFD\uFFFD\uFFFD\"", "a\n\e[2J" => '"a\n\e[2J"', "a\u202Eb" => '"a\u202Eb"',
+      "\u00E9" * 200 => "\"#{"\u00E9" * 128}\"... (400 bytes)"
+    }.each do |filename, quoted|
+      # `inspect` escapes everything outside of ASCII if the locale does not have it
+      quoted = quoted.gsub(/[\u00E9\uFFFD]/) { |character| character.inspect[1..-2] }
+      assert_equal quoted, Anomaly.quote(filename.b.freeze), filename.dump
+    end
+
+    random = Random.new(42)
+    200.times do
+      message = Anomaly::UnsafeFilename.detect_all(entries: [entry("\0" + random.bytes(random.rand(300)))]).first.message
+      assert_equal [Encoding::UTF_8, true], [message.encoding, message.valid_encoding?]
+      refute_match(/[\x00-\x1F]/, message)
+    end
+  end
+
   test "UnsupportedEntry detects what can't be extracted" do
     assert_detects_in Anomaly::UnsupportedEntry, entry("a.txt", gp_flags: 1), message: /"a.txt" can't be extracted: The entry is encrypted/
     assert_detects_in Anomaly::UnsupportedEntry, entry("a.txt", storage_mode: 14), message: /storage mode for reading - 14/

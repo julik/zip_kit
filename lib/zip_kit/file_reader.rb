@@ -308,7 +308,7 @@ class ZipKit::FileReader
     # @param from_io[#seek, #read] the IO the entry has been read from
     # @return [String] the target of the symlink, in binary encoding
     def symlink_target_from(from_io)
-      raise ArgumentError, "The entry #{filename.inspect} is not a symlink" unless symlink?
+      raise ArgumentError, "The entry #{Anomaly.quote(filename)} is not a symlink" unless symlink?
       reader = extractor_from(from_io)
       target = "".b
       target << reader.extract(1024) until reader.eof?
