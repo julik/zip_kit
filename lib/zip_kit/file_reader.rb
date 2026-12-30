@@ -396,6 +396,7 @@ class ZipKit::FileReader
     eocd_offset = get_eocd_offset(io, zip_file_size, detector)
 
     num_files, cdir_location, cdir_size, zip64_end_of_cdir_location = read_end_of_central_directory(io, eocd_offset)
+    detect_hidden_central_directory(io, eocd_offset, detector) if num_files.zero?
 
     # The central directory has to end before the Zip64 EOCD record, or before the EOCD if there is none
     cdir_end = zip64_end_of_cdir_location || eocd_offset
@@ -444,7 +445,8 @@ class ZipKit::FileReader
     # leads to somewhere inside of the central directory we have just read, or to nothing in particular
     end_of_entries = cdir_location + central_directory_io.tell
     location_by_size = cdir_end - cdir_size
-    second_cdir_location = location_by_size if !detector.ignores?(Anomaly::PlantedCentralDirectory) && location_by_size >= end_of_entries && central_directory_at?(io, location_by_size, cdir_end)
+    look_for_second_cdir = num_files > 0 && !detector.ignores?(Anomaly::PlantedCentralDirectory)
+    second_cdir_location = location_by_size if look_for_second_cdir && location_by_size >= end_of_entries && central_directory_at?(io, location_by_size, cdir_end)
 
     detector.detect(AnomalyDetector::CENTRAL_DIRECTORY,
       num_entries: num_files,
@@ -884,6 +886,21 @@ class ZipKit::FileReader
       declared_comment_size: tail.unpack1("@#{after_fixed_fields}v"),
       actual_comment_size: tail.bytesize - after_fixed_fields - 2)
     eocd_offset
+  end
+
+  # If the archive says it is empty then it is, and everything in front of the EOCD record is filler. We only tell that there
+  # may have been files once
+  def detect_hidden_central_directory(io, eocd_offset, detector)
+    return if eocd_offset.zero? || detector.ignores?(Anomaly::HiddenCentralDirectory)
+
+    preceding_offset = [eocd_offset - MAX_END_OF_CENTRAL_DIRECTORY_RECORD_SIZE, 0].max
+    seek(io, preceding_offset)
+    preceding = read_n(io, eocd_offset - preceding_offset)
+    eocd_offsets = all_indices_of_substr_in_str([0x06054b50].pack("V"), preceding).map { |idx| preceding_offset + idx }
+    hidden_eocd_offset = eocd_offsets.last(MAX_EOCD_CANDIDATES).reverse.find do |offset|
+      eocd_leads_to_central_directory?(io, offset) && read_end_of_central_directory(io, offset).first > 0
+    end
+    detector.detect(AnomalyDetector::EMPTY_ARCHIVE, hidden_eocd_offset: hidden_eocd_offset)
   end
 
   # The last value is the offset of the Zip64 EOCD record, or nil if there is none

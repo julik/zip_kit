@@ -377,6 +377,80 @@ class FileReaderTest < TestCase
     end
   end
 
+  context "with an archive which says it is empty" do
+    def zip_with(files)
+      buf = StringIO.new
+      ZipKit::Streamer.open(buf) do |zip|
+        files.each { |filename, contents| zip.write_stored_file(filename) { |sink| sink << contents } }
+      end
+      buf.string.b
+    end
+
+    def empty_eocd(cdir_offset: 0, comment: "")
+      [0x06054b50, 0, 0, 0, 0, 0, cdir_offset, comment.bytesize].pack("VvvvvVVv") + comment.b
+    end
+
+    def assert_reads_as_empty(zip, kinds)
+      archive = ZipKit::FileReader.read_zip_structure(io: StringIO.new(zip))
+      assert_equal [[], kinds], [archive.to_a, archive.anomalies.map(&:kind)]
+
+      [:record, :VERY_DANGEROUSLY_IGNORE].each do |validate|
+        assert_empty ZipKit::FileReader.read_zip_structure(io: StringIO.new(zip), validate: validate).to_a
+      end
+    end
+
+    test "records if an EOCD record in front leads to files, but never returns those" do
+      zip = zip_with("a.txt" => "hello")
+      assert_reads_as_empty zip + empty_eocd, [:hidden_central_directory]
+      assert_reads_as_empty zip + empty_eocd(comment: "nothing to see here"), [:hidden_central_directory]
+      assert_reads_as_empty zip + empty_eocd(cdir_offset: zip.bytesize), [:hidden_central_directory]
+      assert_reads_as_empty zip + ("\0".b * 30_000) + empty_eocd, [:hidden_central_directory]
+      assert_reads_as_empty zip + empty_eocd + empty_eocd, [:hidden_central_directory]
+    end
+
+    test "refuses it if asked to" do
+      validate = ZipKit::FileReader::SanityCheck.default.raise_on(:hidden_central_directory)
+      error = assert_raises(ZipKit::FileReader::SuspiciousArchive) do
+        ZipKit::FileReader.read_zip_structure(io: StringIO.new(zip_with("a.txt" => "hello") + empty_eocd), validate: validate)
+      end
+      assert_equal :hidden_central_directory, error.kind
+    end
+
+    test "does not return the files if only the number of entries is 0" do
+      zip = zip_with("a.txt" => "hello")
+      zip[zip.rindex("PK\x05\x06".b) + 8, 4] = "\0\0\0\0".b
+      assert_reads_as_empty zip, [:excess_central_directory_entries]
+    end
+
+    test "does not mind any number of concealed archives which are not in the central directory" do
+      document = zip_with("word/document.xml" => "hello")
+      [1, 17, 600].each do |n|
+        zip = zip_with((1..n).map { |i| ["#{i}.docx", document] })
+        cdir_offset = zip.byteslice(zip.rindex("PK\x05\x06".b) + 16, 4).unpack1("V")
+        entries = zip.byteslice(0, cdir_offset)
+        assert_reads_as_empty entries + empty_eocd, []
+        assert_reads_as_empty entries + empty_eocd(cdir_offset: cdir_offset), []
+      end
+    end
+
+    test "permits an archive which really is empty" do
+      assert_reads_as_empty zip_with({}), []
+      assert_reads_as_empty empty_eocd(comment: "hello"), []
+      assert_reads_as_empty empty_eocd + empty_eocd(cdir_offset: 22), []
+    end
+
+    test "permits an archive where storing another archive got rolled back" do
+      buf = StringIO.new
+      ZipKit::Streamer.open(buf) do |zip|
+        writable = zip.write_stored_file("inner.zip")
+        writable << zip_with("a.txt" => "hello")
+        zip.rollback!
+      end
+      assert_includes buf.string.b, "a.txt"
+      assert_reads_as_empty buf.string.b, []
+    end
+  end
+
   context "when looking for the EOCD record in a huge file" do
     # Zeros, with some bytes laid over them. Counts what gets requested
     class HugeIO

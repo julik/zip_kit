@@ -1709,6 +1709,15 @@ end, T.untyped)
 
     # sord omit - no YARD type given for "io", using untyped
     # sord omit - no YARD type given for "eocd_offset", using untyped
+    # sord omit - no YARD type given for "detector", using untyped
+    # sord omit - no YARD return type given, using untyped
+    # If the archive says it is empty then it is, and everything in front of the EOCD record is filler. We only tell that there
+    # may have been files once
+    sig { params(io: T.untyped, eocd_offset: T.untyped, detector: T.untyped).returns(T.untyped) }
+    def detect_hidden_central_directory(io, eocd_offset, detector); end
+
+    # sord omit - no YARD type given for "io", using untyped
+    # sord omit - no YARD type given for "eocd_offset", using untyped
     # sord omit - no YARD return type given, using untyped
     # The last value is the offset of the Zip64 EOCD record, or nil if there is none
     sig { params(io: T.untyped, eocd_offset: T.untyped).returns(T.untyped) }
@@ -2451,6 +2460,18 @@ end, T.untyped)
         def self.detect(entry:, error:, &blk); end
       end
 
+      # An archive which says that it is empty, but has another end of central directory record which leads to files. An empty record only takes
+      # 22 bytes, and appending one is enough to make all of the files disappear. We do not return those files, so they can't harm us.
+      class HiddenCentralDirectory < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS = T.let(128, T.untyped)
+        INVISIBLE_CHARACTERS = T.let(/[\u0080-\u009F\u2028\u2029\u202A-\u202E\u2066-\u2069\u200B\u2060\uFEFF]/, T.untyped)
+
+        # sord omit - no YARD return type given, using untyped
+        # _@param_ `hidden_eocd_offset` — the offset of the EOCD record which leads to files, if there is one
+        sig { params(hidden_eocd_offset: T.nilable(Integer), blk: T.proc.params(anomaly: Anomaly).void).returns(T.untyped) }
+        def self.detect(hidden_eocd_offset:, &blk); end
+      end
+
       # A filename with path components which do not lead anywhere, like "./a" or "a//b"
       class RedundantPathComponent < ZipKit::FileReader::Anomaly
         CURRENT_DIRECTORY_COMPONENT = T.let(%r{(?:\A|/)\.(?=/|\z)}, T.untyped)
@@ -2682,6 +2703,8 @@ end, T.untyped)
     # * `:multiple_eocd_records`, `:eocd_comment_size_mismatch`, `:zip64_eocd_mismatch`, `:excess_central_directory_entries`, `:local_header_mismatch`,
     #   `:unicode_path_mismatch`, `:entry_type_mismatch`, `:directory_with_contents`, `:invisible_characters`,
     #   `:unportable_filename`, `:excess_compressed_data`, `:incomplete_recovery`
+    # * `:hidden_central_directory` - the archive says it is empty, but has another central directory which leads to files. You get an
+    #    empty archive even if you ignore this, only `read_zip_straight_ahead` can find what is not in the central directory
     # * `:symlink` - an entry is a symlink. Zipped macOS applications have these. If you do not expect any, refuse them
     #   with `SanityCheck.default.raise_on(:symlink)`
     # * `:unsupported_entry` - an entry is encrypted, or uses a compression method we do not know. `extractor_from` raises
@@ -2816,6 +2839,9 @@ end, T.untyped)
       DAMAGED_END_OF_ARCHIVE = T.let([
   *END_OF_ARCHIVE,
   Anomaly::EOCDCommentSizeMismatch
+].freeze, T.untyped)
+      EMPTY_ARCHIVE = T.let([
+  Anomaly::HiddenCentralDirectory
 ].freeze, T.untyped)
       CENTRAL_DIRECTORY_LOCATION = T.let([
   Anomaly::Zip64EOCDMismatch,

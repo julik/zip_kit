@@ -56,6 +56,8 @@
 # * `:multiple_eocd_records`, `:eocd_comment_size_mismatch`, `:zip64_eocd_mismatch`, `:excess_central_directory_entries`, `:local_header_mismatch`,
 #   `:unicode_path_mismatch`, `:entry_type_mismatch`, `:directory_with_contents`, `:invisible_characters`,
 #   `:unportable_filename`, `:excess_compressed_data`, `:incomplete_recovery`
+# * `:hidden_central_directory` - the archive says it is empty, but has another central directory which leads to files. You get an
+#    empty archive even if you ignore this, only `read_zip_straight_ahead` can find what is not in the central directory
 # * `:symlink` - an entry is a symlink. Zipped macOS applications have these. If you do not expect any, refuse them
 #   with `SanityCheck.default.raise_on(:symlink)`
 # * `:unsupported_entry` - an entry is encrypted, or uses a compression method we do not know. `extractor_from` raises
