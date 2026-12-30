@@ -5,10 +5,9 @@
 #
 #     Anomaly::PathTraversal.detect_all(entries: entries) #=> [#<PathTraversal ...>, ...]
 #
-# Some anomalies can harm the code which reads the archive or extracts the files. Those are governed by an option
-# of {ZipKit::FileReader::Validation}, and the `FileReader` raises {ZipKit::FileReader::SuspiciousArchive} when it finds one. The
-# others do not affect us and never raise. Everything which does not raise is available from
-# {ZipKit::FileReader::Archive#anomalies} - that includes the harmful ones, if you turn off the option which governs them:
+# Some anomalies can harm the code which reads the archive or extracts the files, and `FileReader` raises
+# {ZipKit::FileReader::SuspiciousArchive} when it finds one. The others do not affect us. Those only get recorded, and are
+# available from {ZipKit::FileReader::Archive#anomalies}. Use a {ZipKit::FileReader::SanityCheck} to choose what happens for every one of them.
 #
 #     archive = FileReader.read_zip_structure(io: f)
 #     archive.anomalies.each { |anomaly| logger.info { anomaly.message } }
@@ -36,9 +35,26 @@ class ZipKit::FileReader::Anomaly
     @entry = entry
   end
 
+  # @return [Symbol] the name to use with {SanityCheck}, `:path_traversal` for a `PathTraversal`
+  def kind
+    self.class.kind
+  end
+
   class << self
-    # @return [Symbol, nil] the {Validation} option which determines whether this anomaly raises. Without one it never does
-    attr_reader :option
+    # @return [Symbol] the name to use with {SanityCheck}, `:path_traversal` for `PathTraversal`
+    def kind
+      name.split("::").last.gsub(/([A-Z]+)([A-Z][a-z])/, '\1_\2').gsub(/([a-z\d])([A-Z])/, '\1_\2').downcase.to_sym
+    end
+
+    # @return [Boolean] whether it can harm the reader, or the code which extracts the files
+    def harmful?
+      @harmful == true
+    end
+
+    # @return [Hash] the settings which can be adjusted with {SanityCheck}. They get passed to `detect` too
+    def default_settings
+      @default_settings || {}.freeze
+    end
 
     # Finds the anomalies of this kind and yields them one by one, so that the caller can stop at the first one.
     #
@@ -74,9 +90,12 @@ class ZipKit::FileReader::Anomaly
 
     private
 
-    # @param option[Symbol] a check or a limit of {ZipKit::FileReader::Validation}
-    def governed_by(option)
-      @option = option
+    def harmful!
+      @harmful = true
+    end
+
+    def setting(name, default:)
+      @default_settings = default_settings.merge(name => default).freeze
     end
   end
 end
@@ -108,6 +127,7 @@ require_relative "anomalies/uncompressed_size_mismatch"
 require_relative "anomalies/unicode_path_mismatch"
 require_relative "anomalies/unknown_filename_encoding"
 require_relative "anomalies/unportable_filename"
+require_relative "anomalies/unreadable_local_header"
 require_relative "anomalies/unsafe_filename"
 require_relative "anomalies/unsafe_symlink"
 require_relative "anomalies/write_through_symlink"

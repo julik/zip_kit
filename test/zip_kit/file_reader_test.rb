@@ -179,7 +179,8 @@ class FileReaderTest < TestCase
 
     test "raises a ReadError" do
       assert_raises(ZipKit::FileReader::ReadError) do
-        ZipKit::FileReader.read_zip_structure(io: zip_with_local_header_offset(2**64 - 1), validate: false)
+        ZipKit::FileReader.read_zip_structure(io: zip_with_local_header_offset(2**64 - 1),
+          validate: ZipKit::FileReader::SanityCheck.default.ignore(:overlapping_entries))
       end
     end
   end
@@ -547,7 +548,7 @@ class FileReaderTest < TestCase
 
     z.rewind
     # The signature contains control characters, which are not permitted in filenames
-    entries = ZipKit::FileReader.read_zip_structure(io: z, validate: {paths: false})
+    entries = ZipKit::FileReader.read_zip_structure(io: z, validate: ZipKit::FileReader::SanityCheck.default.ignore(:unsafe_filename))
     assert_equal 1, entries.length
   end
 

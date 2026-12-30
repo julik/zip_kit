@@ -2,7 +2,7 @@
 
 # More entries than there is space for in the central directory
 class ZipKit::FileReader::Anomaly::SpoofedEntryCount < ZipKit::FileReader::Anomaly
-  governed_by :central_directory
+  harmful!
 
   # The fixed-size fields of a central directory entry
   MIN_ENTRY_SIZE = 46

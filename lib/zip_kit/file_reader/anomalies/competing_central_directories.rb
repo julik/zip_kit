@@ -4,7 +4,7 @@
 # contain something which merely resembles such a record, for example when it has another archive stored
 # inside - see {MultipleEOCDRecords}. But if several of them lead somewhere it can't be an accident.
 class ZipKit::FileReader::Anomaly::CompetingCentralDirectories < ZipKit::FileReader::Anomaly
-  governed_by :central_directory
+  harmful!
 
   # @param usable_eocd_offsets[Array<Integer>] the offsets of the EOCD records which lead to a central directory
   def self.detect(usable_eocd_offsets:, **)

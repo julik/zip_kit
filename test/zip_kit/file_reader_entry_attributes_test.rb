@@ -21,14 +21,14 @@ class FileReaderEntryAttributesTest < TestCase
       assert_equal (EvilPathZips::ARCHIVES.keys + EvilPathZips::SPECIAL_ENTRIES.keys).sort, on_disk.sort
     end
 
-    EvilPathZips::ARCHIVES.each do |name, (expected_check, entries)|
-      test "refuses #{name}.zip because of the #{expected_check} check" do
+    EvilPathZips::ARCHIVES.each do |name, (expected_kind, entries)|
+      test "refuses #{name}.zip because of #{expected_kind}" do
         zip_str = File.binread(File.join(EvilPathZips::DIRECTORY, "#{name}.zip"))
         assert_equal EvilPathZips.build(entries), zip_str, "the archive is out of date, run test/support/evil_path_zips.rb"
 
         error = assert_raises(ZipKit::FileReader::SuspiciousArchive) { ZipKit::FileReader.read_zip_structure(io: StringIO.new(zip_str)) }
-        assert_equal expected_check, error.check
-        assert_includes error.message, "`validate: {#{expected_check}: false}`"
+        assert_equal expected_kind, error.kind
+        assert_includes error.message, "SanityCheck.default.record(:#{expected_kind})`"
       end
     end
   end

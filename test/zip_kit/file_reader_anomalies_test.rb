@@ -90,9 +90,9 @@ class FileReaderAnomaliesTest < TestCase
 
   context "TooManyEntries" do
     test "permits as many as the limit" do
-      assert_detects Anomaly::TooManyEntries, /at least 11 entries, and the limit is 10/, num_entries: 11, max_entries: 10
-      refute_detects Anomaly::TooManyEntries, num_entries: 10, max_entries: 10
-      refute_detects Anomaly::TooManyEntries, num_entries: 11, max_entries: nil
+      assert_detects Anomaly::TooManyEntries, /at least 11 entries, and the limit is 10/, num_entries: 11, limit: 10
+      refute_detects Anomaly::TooManyEntries, num_entries: 10, limit: 10
+      refute_detects Anomaly::TooManyEntries, num_entries: 11, limit: nil
     end
   end
 
@@ -106,9 +106,9 @@ class FileReaderAnomaliesTest < TestCase
 
   context "OversizedCentralDirectory" do
     test "permits as much as the limit" do
-      assert_detects Anomaly::OversizedCentralDirectory, /takes up 11 bytes/, central_directory_size: 11, max_central_directory_size: 10
-      refute_detects Anomaly::OversizedCentralDirectory, central_directory_size: 10, max_central_directory_size: 10
-      refute_detects Anomaly::OversizedCentralDirectory, central_directory_size: 11, max_central_directory_size: nil
+      assert_detects Anomaly::OversizedCentralDirectory, /takes up 11 bytes/, central_directory_size: 11, limit: 10
+      refute_detects Anomaly::OversizedCentralDirectory, central_directory_size: 10, limit: 10
+      refute_detects Anomaly::OversizedCentralDirectory, central_directory_size: 11, limit: nil
     end
   end
 
@@ -176,7 +176,7 @@ class FileReaderAnomaliesTest < TestCase
 
   context "CompressionBomb" do
     test "looks at single entries and at the entire archive, above the threshold" do
-      limits = {max_compression_ratio: 10, compression_ratio_threshold: 1000}
+      limits = {max_ratio: 10, threshold: 1000}
       sized = ->(compressed, uncompressed) { entry(compressed_size: compressed, uncompressed_size: uncompressed) }
 
       anomaly = assert_detects Anomaly::CompressionBomb, /The entry "a.txt" expands from 100 to 1001/, entries: [sized.call(100, 1001), sized.call(5000, 5000)], **limits
@@ -186,17 +186,17 @@ class FileReaderAnomaliesTest < TestCase
 
       refute_detects Anomaly::CompressionBomb, entries: [sized.call(1, 1000)], **limits
       refute_detects Anomaly::CompressionBomb, entries: [sized.call(200, 2000)], **limits
-      refute_detects Anomaly::CompressionBomb, entries: [sized.call(1, 9999)], max_compression_ratio: nil, compression_ratio_threshold: 1000
-      assert_equal 2, Anomaly::CompressionBomb.detect_all(entries: [sized.call(1, 11)], max_compression_ratio: 10, compression_ratio_threshold: nil).length
+      refute_detects Anomaly::CompressionBomb, entries: [sized.call(1, 9999)], max_ratio: nil, threshold: 1000
+      assert_equal 2, Anomaly::CompressionBomb.detect_all(entries: [sized.call(1, 11)], max_ratio: 10, threshold: nil).length
     end
   end
 
   context "ExcessiveUncompressedSize" do
     test "adds up all of the entries" do
       entries = [entry(uncompressed_size: 5), entry(uncompressed_size: 6)]
-      assert_detects Anomaly::ExcessiveUncompressedSize, /declares 11 bytes/, entries: entries, max_total_uncompressed_size: 10
-      refute_detects Anomaly::ExcessiveUncompressedSize, entries: entries, max_total_uncompressed_size: 11
-      refute_detects Anomaly::ExcessiveUncompressedSize, entries: entries, max_total_uncompressed_size: nil
+      assert_detects Anomaly::ExcessiveUncompressedSize, /declares 11 bytes/, entries: entries, limit: 10
+      refute_detects Anomaly::ExcessiveUncompressedSize, entries: entries, limit: 11
+      refute_detects Anomaly::ExcessiveUncompressedSize, entries: entries, limit: nil
     end
   end
 
@@ -508,7 +508,7 @@ class FileReaderAnomaliesTest < TestCase
     entries = Array.new(1200) { |i| entry("dir#{i % 10}/sub/file#{i}.txt", mode: 0o100644, compressed_size: 0, uncompressed_size: 0, local_file_header_offset: i * 100) }
     assert_linear_complexity do |n|
       ZipKit::FileReader.const_get(:AnomalyDetector)::ENTRIES.each do |anomaly_class|
-        anomaly_class.detect_all(entries: entries.first(n), **ZipKit::FileReader::Validation::LIMITS)
+        anomaly_class.detect_all(entries: entries.first(n), **anomaly_class.default_settings)
       end
     end
   end
@@ -519,7 +519,7 @@ class FileReaderAnomaliesTest < TestCase
       link = entry("a", mode: SYMLINK, compressed_size: 0, uncompressed_size: 0, local_file_header_offset: 100)
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       ZipKit::FileReader.const_get(:AnomalyDetector)::ENTRIES.each do |anomaly_class|
-        anomaly_class.detect_all(entries: [e, link], **ZipKit::FileReader::Validation::LIMITS)
+        anomaly_class.detect_all(entries: [e, link], **anomaly_class.default_settings)
       end
       # Normalizing the first one takes about half a minute
       assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 2, repeated.dump
@@ -530,7 +530,7 @@ class FileReaderAnomaliesTest < TestCase
     e = entry("\u00E9.txt", gp_flags: UTF8, compressed_size: 0, uncompressed_size: 0, local_file_header_offset: 0)
     filename_before = e.filename
     ZipKit::FileReader.const_get(:AnomalyDetector)::ENTRIES.each do |anomaly_class|
-      anomaly_class.detect_all(entries: [e, e], **ZipKit::FileReader::Validation::LIMITS)
+      anomaly_class.detect_all(entries: [e, e], **anomaly_class.default_settings)
     end
     assert_same filename_before, e.filename
     assert_equal Encoding::BINARY, e.filename.encoding

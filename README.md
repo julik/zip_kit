@@ -277,23 +277,29 @@ as such it performs it's function quite well. Please beware of the security impl
 that have not been formally verified (ours hasn't been).
 
 By default the reader refuses archives which look like ZIP bombs, spoof their sizes, or contain unsafe paths. It raises `ZipKit::FileReader::SuspiciousArchive`
-with an explanation. If you need to read such archives you can turn off the checks one by one:
+with an explanation. Use a `SanityCheck` to be stricter or more lenient - what you do not mention stays as it is:
 
 ```ruby
-ZipKit::FileReader.read_zip_structure(io: file, validate: {filename_encoding: false, max_total_uncompressed_size: 5 * 1024**3})
+UPLOADS = ZipKit::FileReader::SanityCheck.default
+  .raise_on(:too_many_entries, limit: 10_000)
+  .raise_on(:excessive_uncompressed_size, limit: 5 * 1024**3) # there is no limit by default
+  .record(:unknown_filename_encoding)
+  .ignore(:similar_filenames)
+
+ZipKit::FileReader.read_zip_structure(io: file, validate: UPLOADS)
 ```
 
-See `ZipKit::FileReader::Validation` for all the checks and limits. Things which are odd about an archive but do not affect
-reading it do not raise. They are available from the returned object, which otherwise behaves like
-a list of entries:
+See `ZipKit::FileReader::SanityCheck` for everything it looks for. If you have to get at whatever is left in a broken archive you trust,
+use `validate: :VERY_DANGEROUSLY_IGNORE`. It skips all of the checks, and there will be nothing between you and a ZIP bomb.
+
+Things which are odd about an archive but do not affect reading it get recorded instead. Use `validate: :record` to only record
+and never raise. They are available from the returned object, which otherwise behaves like a list of entries:
 
 ```ruby
 archive = ZipKit::FileReader.read_zip_structure(io: file)
 archive.anomalies.each { |anomaly| logger.info(anomaly.message) }
 archive.anomalies.grep(ZipKit::FileReader::Anomaly::LocalHeaderMismatch).map(&:entry)
 ```
-
-This includes everything the checks you have turned off would have raised for.
 
 Symlinks get read like all the other entries, so check before you extract. If you want to recreate them, the `SymlinkResolver`
 tells where they lead and raises `UnsafeSymlink` if that is not a file or a directory in the same archive:

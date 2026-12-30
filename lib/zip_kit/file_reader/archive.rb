@@ -13,8 +13,8 @@ class ZipKit::FileReader::Archive
   # @return [Array<ZipKit::FileReader::ZipEntry>] the entries, in the order they are listed in the archive
   attr_reader :entries
 
-  # @return [Array<ZipKit::FileReader::Anomaly>] what is odd about the archive but did not make the reader raise. This
-  #   includes what the checks you have turned off have found. At most 100 of every kind.
+  # @return [Array<ZipKit::FileReader::Anomaly>] what is odd about the archive but did not make the reader raise, see
+  #   {ZipKit::FileReader::SanityCheck}. At most 100 of every kind.
   attr_reader :anomalies
 
   # @param entries[Array<ZipKit::FileReader::ZipEntry>]

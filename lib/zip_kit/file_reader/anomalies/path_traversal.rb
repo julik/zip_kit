@@ -2,7 +2,7 @@
 
 # A filename which leads outside of the directory the archive gets unpacked to
 class ZipKit::FileReader::Anomaly::PathTraversal < ZipKit::FileReader::Anomaly
-  governed_by :path_traversal
+  harmful!
 
   DRIVE_LETTER = /\A[A-Za-z]:/
   # Without a slash it has to look like a username, since "~$report.docx" is a lock file of MS Office

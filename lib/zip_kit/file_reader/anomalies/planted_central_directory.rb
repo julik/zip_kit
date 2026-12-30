@@ -3,7 +3,7 @@
 # A second central directory, complete with entries which are in the archive. The central directory of an archive
 # which is stored inside of this one does not count, since its entries do not lead anywhere.
 class ZipKit::FileReader::Anomaly::PlantedCentralDirectory < ZipKit::FileReader::Anomaly
-  governed_by :central_directory
+  harmful!
 
   # @param central_directory_location[Integer] where the archive says it is, and what we have read
   # @param second_central_directory_location[Integer, nil] where the other one is

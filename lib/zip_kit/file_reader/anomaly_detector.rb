@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Looks for anomalies, and decides what to do with the ones it finds: raise, or keep them
+# Looks for anomalies, and decides what to do with the ones it finds: raise, record it, or nothing
 class ZipKit::FileReader::AnomalyDetector
   Anomaly = ZipKit::FileReader::Anomaly
   private_constant :Anomaly
@@ -51,6 +51,11 @@ class ZipKit::FileReader::AnomalyDetector
     *(ENTRIES - [Anomaly::OverlappingEntries])
   ].freeze
 
+  # Instead of the ones for the local header, if there is none
+  MISSING_LOCAL_HEADER = [
+    Anomaly::UnreadableLocalHeader
+  ].freeze
+
   LOCAL_HEADER = [
     Anomaly::LocalHeaderMismatch,
     Anomaly::OverlappingEntries
@@ -67,20 +72,18 @@ class ZipKit::FileReader::AnomalyDetector
   ].freeze
 
   # An archive can have hundreds of thousands of entries with something odd about each one
-  MAX_REPORTED_PER_KIND = 100
+  MAX_RECORDED_PER_KIND = 100
 
-  private_constant :MAX_REPORTED_PER_KIND
+  private_constant :MAX_RECORDED_PER_KIND
 
   # @return [Array<ZipKit::FileReader::Anomaly>] the ones we did not raise for
   attr_reader :anomalies
 
-  # @param validation[ZipKit::FileReader::Validation] tells which anomalies raise
-  # @param only_report[Array<Class>] the ones which do not raise regardless of the validation
-  def initialize(validation, only_report: [])
-    @only_report = only_report
-    @validation = validation
+  # @param sanity_check[ZipKit::FileReader::SanityCheck] tells which anomalies raise, and which ones to look for
+  def initialize(sanity_check)
+    @sanity_check = sanity_check
     @anomalies = []
-    @reported = Hash.new { |h, anomaly_class| h[anomaly_class] = [] }
+    @recorded = Hash.new { |h, anomaly_class| h[anomaly_class] = [] }
   end
 
   # @param anomaly_classes[Array<Class>] what to look for
@@ -89,29 +92,39 @@ class ZipKit::FileReader::AnomalyDetector
   # @return [void]
   def detect(anomaly_classes, **facts)
     anomaly_classes.each do |anomaly_class|
-      next unless wants?(anomaly_class)
-      anomaly_class.detect(**facts, **@validation.limits) do |anomaly|
-        raise ZipKit::FileReader::SuspiciousArchive.new(anomaly) if raises?(anomaly_class)
-        report(anomaly)
-        break unless wants?(anomaly_class)
+      next if ignores?(anomaly_class) || enough_of?(anomaly_class)
+      anomaly_class.detect(**facts, **@sanity_check.settings_for(anomaly_class)) do |anomaly|
+        raise ZipKit::FileReader::SuspiciousArchive.new(anomaly) if raises_on?(anomaly_class)
+        record(anomaly)
+        break if enough_of?(anomaly_class)
       end
     end
   end
 
+  # Tells whether we can skip collecting the facts for an anomaly
+  #
+  # @param anomaly_class[Class]
+  # @return [Boolean]
+  def ignores?(anomaly_class)
+    @sanity_check.reaction_to(anomaly_class) == :ignore
+  end
+
+  # @param anomaly_class[Class]
+  # @return [Boolean]
+  def raises_on?(anomaly_class)
+    @sanity_check.reaction_to(anomaly_class) == :raise
+  end
+
   private
 
-  def wants?(anomaly_class)
-    raises?(anomaly_class) || @reported[anomaly_class].length < MAX_REPORTED_PER_KIND
+  def enough_of?(anomaly_class)
+    @recorded[anomaly_class].length >= MAX_RECORDED_PER_KIND
   end
 
-  def raises?(anomaly_class)
-    !anomaly_class.option.nil? && !@only_report.include?(anomaly_class) && @validation.enabled?(anomaly_class.option)
-  end
-
-  def report(anomaly)
+  def record(anomaly)
     # We look for overlaps twice, and the second time we are going to find the same ones
-    return if anomaly.entry && @reported[anomaly.class].any? { |reported| reported.entry.equal?(anomaly.entry) }
-    @reported[anomaly.class] << anomaly
+    return if anomaly.entry && @recorded[anomaly.class].any? { |recorded| recorded.entry.equal?(anomaly.entry) }
+    @recorded[anomaly.class] << anomaly
     @anomalies << anomaly
   end
 end

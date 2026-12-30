@@ -2,7 +2,7 @@
 
 # An entry with contents which do not match the CRC32 in the archive
 class ZipKit::FileReader::Anomaly::ChecksumMismatch < ZipKit::FileReader::Anomaly
-  governed_by :crc32
+  harmful!
 
   # @param actual_crc32[Integer] the CRC32 of what we have extracted
   def self.detect(entry:, actual_crc32:, **)

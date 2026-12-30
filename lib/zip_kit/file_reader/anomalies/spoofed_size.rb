@@ -2,7 +2,7 @@
 
 # An entry which declares sizes that are not possible
 class ZipKit::FileReader::Anomaly::SpoofedSize < ZipKit::FileReader::Anomaly
-  governed_by :sizes
+  harmful!
 
   # Deflate can output at most 258 bytes per 2 bits of input (a match of maximum length, where both the length
   # and the distance have a 1-bit code), see https://zlib.net/zlib_tech.html

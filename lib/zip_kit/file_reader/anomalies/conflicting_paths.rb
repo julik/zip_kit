@@ -5,7 +5,7 @@
 # The same directory more than once is fine. Creating a directory is idempotent and there is no content to disagree
 # about - and tools which merge archives (JARs, for instance) produce these a lot.
 class ZipKit::FileReader::Anomaly::ConflictingPaths < ZipKit::FileReader::Anomaly
-  governed_by :duplicate_paths
+  harmful!
 
   Paths = ZipKit::FileReader::Anomaly::Paths
   private_constant :Paths

@@ -3,30 +3,31 @@ require "timeout"
 
 class FileReaderValidationTest < TestCase
   Anomaly = ZipKit::FileReader::Anomaly
+  SanityCheck = ZipKit::FileReader::SanityCheck
   EVIL_ZIPS = File.join(__dir__, "evil_zips")
 
-  # Fixture => [the check which has to catch it, what the message has to explain].
+  # Fixture => [the anomaly it has to raise for, what the message has to explain].
   # See test/support/evil_zips.rb for how each of them is put together
   CAUGHT_WHEN_READING = {
-    "overlap_one_local_header_many_names" => [:overlaps, /both use the local header at offset 0.+repeats the same compressed data/],
-    "overlap_repeated_entry" => [:overlaps, /both use the local header at offset 0/],
-    "overlap_quoted_local_headers" => [:overlaps, /inside of the entry "00.bin".+overlapping entries/],
-    "overlap_quoted_by_extra_field" => [:overlaps, /inside of the entry "0.bin".+overlapping entries/],
-    "overlap_entry_inside_stored_entry" => [:overlaps, /inside of the entry "outer.txt"/],
-    "cdir_contains_local_header" => [:overlaps, /inside of its own central directory/],
-    "cdir_entry_refers_to_itself" => [:overlaps, /inside of its own central directory/],
-    "cdir_inside_entry_data" => [:overlaps, /contains the central directory of its own archive/],
-    "cdir_of_nested_archive" => [:central_directory, /two central directories.+planted/],
-    "size_impossible_for_deflate" => [:sizes, /can inflate to at most/],
-    "size_impossible_for_deflate_zip64" => [:sizes, /declares 1152921504606846976 bytes.+can inflate to at most/],
-    "size_stored_mismatch" => [:sizes, /stored without compression/],
-    "ratio_single_entry" => [:max_compression_ratio, /The entry "zeros.bin" expands.+ZIP bomb/],
-    "ratio_many_small_entries" => [:max_compression_ratio, /The archive expands.+ZIP bomb/],
-    "count_exceeds_limit" => [:max_entries, /1099511627776 entries/],
-    "count_exceeds_central_directory" => [:central_directory, /declares 60000 entries.+cannot hold that many/],
-    "differential_two_eocd_records" => [:central_directory, /every one of them leads to a central directory/],
-    "differential_eocd_decoys" => [:central_directory, /has 22 end of central directory records.+decoys/],
-    "differential_two_central_directories" => [:central_directory, /two central directories/]
+    "overlap_one_local_header_many_names" => [:overlapping_entries, /both use the local header at offset 0.+repeats the same compressed data/],
+    "overlap_repeated_entry" => [:overlapping_entries, /both use the local header at offset 0/],
+    "overlap_quoted_local_headers" => [:overlapping_entries, /inside of the entry "00.bin".+overlapping entries/],
+    "overlap_quoted_by_extra_field" => [:overlapping_entries, /inside of the entry "0.bin".+overlapping entries/],
+    "overlap_entry_inside_stored_entry" => [:overlapping_entries, /inside of the entry "outer.txt"/],
+    "cdir_contains_local_header" => [:overlapping_entries, /inside of its own central directory/],
+    "cdir_entry_refers_to_itself" => [:overlapping_entries, /inside of its own central directory/],
+    "cdir_inside_entry_data" => [:overlapping_entries, /contains the central directory of its own archive/],
+    "cdir_of_nested_archive" => [:planted_central_directory, /two central directories.+planted/],
+    "size_impossible_for_deflate" => [:spoofed_size, /can inflate to at most/],
+    "size_impossible_for_deflate_zip64" => [:spoofed_size, /declares 1152921504606846976 bytes.+can inflate to at most/],
+    "size_stored_mismatch" => [:spoofed_size, /stored without compression/],
+    "ratio_single_entry" => [:compression_bomb, /The entry "zeros.bin" expands.+ZIP bomb/],
+    "ratio_many_small_entries" => [:compression_bomb, /The archive expands.+ZIP bomb/],
+    "count_exceeds_limit" => [:too_many_entries, /1099511627776 entries/],
+    "count_exceeds_central_directory" => [:spoofed_entry_count, /declares 60000 entries.+cannot hold that many/],
+    "differential_two_eocd_records" => [:competing_central_directories, /every one of them leads to a central directory/],
+    "differential_eocd_decoys" => [:too_many_eocd_records, /has 22 end of central directory records.+decoys/],
+    "differential_two_central_directories" => [:planted_central_directory, /two central directories/]
   }
 
   # These do not get in our way, so they get read - and reported if somebody is interested.
@@ -67,12 +68,12 @@ class FileReaderValidationTest < TestCase
     assert_equal on_disk.sort, (CAUGHT_WHEN_READING.keys + CAUGHT_WHEN_EXTRACTING.keys + REPORTED.keys + %w[nested_archives overlap_only_visible_in_local_headers size_data_hidden_after_deflate_stream]).sort
   end
 
-  CAUGHT_WHEN_READING.each do |name, (check, message)|
+  CAUGHT_WHEN_READING.each do |name, (kind, message)|
     test "refuses #{name}" do
       error = assert_raises(ZipKit::FileReader::SuspiciousArchive) { read_evil_zip(name) }
-      assert_equal check, error.check
+      assert_equal kind, error.kind
       assert_match message, error.message
-      assert_match(/`validate: {#{check}: (false|nil)}`/, error.message)
+      assert_includes error.message, "SanityCheck.default.record(:#{kind})`"
       assert_kind_of ZipKit::FileReader::ReadError, error # callers which rescue ReadError keep working
     end
   end
@@ -109,16 +110,16 @@ class FileReaderValidationTest < TestCase
   CAUGHT_WHEN_READING.each_key do |name|
     test "refuses #{name} without reading local headers" do
       error = assert_raises(ZipKit::FileReader::SuspiciousArchive) { read_evil_zip(name, read_local_headers: false) }
-      assert_equal CAUGHT_WHEN_READING.fetch(name).first, error.check
+      assert_equal CAUGHT_WHEN_READING.fetch(name).first, error.kind
     end
   end
 
   test "refuses overlaps which are only visible in the local headers" do
     # The filename contains the other entry, unprintable bytes and all - so it has to get past the path checks first
-    validate = {paths: false, filename_encoding: false}
+    validate = SanityCheck.default.ignore(:unsafe_filename, :unknown_filename_encoding)
     assert_equal 2, read_evil_zip("overlap_only_visible_in_local_headers", read_local_headers: false, validate: validate).length
     error = assert_raises(ZipKit::FileReader::SuspiciousArchive) { read_evil_zip("overlap_only_visible_in_local_headers", validate: validate) }
-    assert_equal :overlaps, error.check
+    assert_equal :overlapping_entries, error.kind
     assert_match(/The entry "b.txt" starts at offset 60, inside of the entry "aaa/, error.message)
   end
 
@@ -152,17 +153,17 @@ class FileReaderValidationTest < TestCase
         middle_entry = ZipKit::FileReader.read_zip_structure(io: middle).first
         bomb = StringIO.new(extract(middle_entry, middle))
         error = assert_raises(ZipKit::FileReader::SuspiciousArchive) { ZipKit::FileReader.read_zip_structure(io: bomb) }
-        assert_equal :max_compression_ratio, error.check
+        assert_equal :compression_bomb, error.kind
       end
     end
   end
 
-  context "with validations turned off" do
+  context "without raising" do
     # These are complete and valid ZIPs, the overlap is the only thing wrong with them
     %w[overlap_quoted_local_headers overlap_quoted_by_extra_field].each do |name|
       test "reads #{name} in full" do
         open_evil_zip(name) do |f|
-          entries = ZipKit::FileReader.read_zip_structure(io: f, validate: {overlaps: false, max_compression_ratio: nil})
+          entries = ZipKit::FileReader.read_zip_structure(io: f, validate: SanityCheck.default.ignore(:overlapping_entries, :compression_bomb))
           total = entries.sum do |entry|
             contents = extract(entry, f)
             assert_equal entry.crc32, Zlib.crc32(contents)
@@ -173,34 +174,83 @@ class FileReaderValidationTest < TestCase
       end
     end
 
-    CAUGHT_WHEN_READING.each do |name, (check, _message)|
-      next if check == :max_entries # there are no 2**40 entries to be read
+    [:record, :VERY_DANGEROUSLY_IGNORE].each do |validate|
+      CAUGHT_WHEN_READING.each do |name, (kind, _message)|
+        next if kind == :too_many_entries # there are no 2**40 entries to be read
 
-      test "does not raise SuspiciousArchive for #{name}" do
-        read_evil_zip(name, validate: false)
-      rescue ZipKit::FileReader::SuspiciousArchive
-        raise
-      rescue ZipKit::FileReader::ReadError
-        # These two do not have a central directory entry, or a local header, where they say they do
-        assert_includes %w[count_exceeds_central_directory cdir_entry_refers_to_itself], name
-      end
-    end
-
-    %w[size_overstated].each do |name|
-      test "extracts #{name}" do
-        open_evil_zip(name) do |f|
-          entry = ZipKit::FileReader.read_zip_structure(io: f, validate: {sizes: false}).first
-          assert_equal entry.crc32, Zlib.crc32(extract(entry, f))
+        test "does not raise SuspiciousArchive for #{name} with #{validate.inspect}" do
+          archive = read_evil_zip(name, validate: validate)
+          assert_equal validate == :record, archive.anomalies.map(&:kind).include?(kind)
+        rescue ZipKit::FileReader::SuspiciousArchive
+          raise
+        rescue ZipKit::FileReader::ReadError
+          # There are fewer central directory entries than it says
+          assert_equal "count_exceeds_central_directory", name
         end
       end
-    end
 
-    %w[size_understated size_deflate_stream_truncated].each do |name|
-      test "still raises for #{name}" do
-        open_evil_zip(name) do |f|
-          entry = ZipKit::FileReader.read_zip_structure(io: f, validate: false).first
+      %w[size_overstated size_understated].each do |name|
+        test "extracts everything there is in #{name} with #{validate.inspect}" do
+          open_evil_zip(name) do |f|
+            reader = ZipKit::FileReader.read_zip_structure(io: f, validate: validate).first.extractor_from(f)
+            contents = "".b
+            contents << reader.extract(1024) until reader.eof?
+            assert_operator contents.bytesize, :>, 0
+            assert_equal validate == :record, reader.anomalies.map(&:kind).include?(:uncompressed_size_mismatch)
+          end
+        end
+      end
+
+      test "still raises if there is no more data to extract with #{validate.inspect}" do
+        open_evil_zip("size_deflate_stream_truncated") do |f|
+          entry = ZipKit::FileReader.read_zip_structure(io: f, validate: validate).first
           Timeout.timeout(5) { assert_raises(ZipKit::FileReader::InvalidStructure) { extract(entry, f) } }
         end
+      end
+    end
+
+    test "still gives access to the other entries if a local header is damaged" do
+      io = zip_with_damaged_local_header
+      error = assert_raises(ZipKit::FileReader::SuspiciousArchive) { ZipKit::FileReader.read_zip_structure(io: io) }
+      assert_equal [:unreadable_local_header, "b"], [error.kind, error.entry.filename]
+      assert_kind_of ZipKit::FileReader::InvalidStructure, error.cause
+
+      {record: [:unreadable_local_header], VERY_DANGEROUSLY_IGNORE: []}.each do |validate, kinds|
+        archive = ZipKit::FileReader.read_zip_structure(io: io, validate: validate)
+        assert_equal kinds, archive.anomalies.map(&:kind)
+        a, b, c = archive
+        assert_equal ["a", "c"], [extract(a, io), extract(c, io)]
+        refute_predicate b, :known_offset?
+        assert_raises(ZipKit::FileReader::LocalHeaderPending) { b.extractor_from(io) }
+      end
+    end
+
+    def zip_with_damaged_local_header
+      StringIO.new("".b).tap do |out|
+        ZipKit::Streamer.open(out) do |zip|
+          %w[a b c].each { |name| zip.write_stored_file(name) { |sink| sink << name } }
+        end
+        out.string[ZipKit::FileReader.read_zip_structure(io: out)[1].local_file_header_offset, 4] = "XXXX"
+      end
+    end
+
+    test "records too many entries only once when reading straight ahead" do
+      out = StringIO.new("".b)
+      5.times { |i| ZipKit::ZipWriter.new.write_local_file_header(io: out, filename: i.to_s, compressed_size: 0, uncompressed_size: 0, crc32: 0, gp_flags: 0, mtime: Time.now, storage_mode: 0) }
+      out.rewind
+      archive = ZipKit::FileReader.read_zip_straight_ahead(io: out, validate: SanityCheck.record_all.record(:too_many_entries, limit: 2))
+      assert_equal 5, archive.length
+      assert_equal 1, archive.anomalies.count { |anomaly| anomaly.kind == :too_many_entries }
+    end
+
+    test "does not do any extra reads when ignoring everything" do
+      open_evil_zip("differential_two_central_directories") do |f|
+        reads = [:record, :VERY_DANGEROUSLY_IGNORE].map do |validate|
+          monitor = ReadMonitor.new(f)
+          ZipKit::FileReader.read_zip_structure(io: monitor, validate: validate)
+          monitor.num_reads
+        end
+        assert_operator reads.last, :<, reads.first
       end
     end
   end
@@ -237,7 +287,7 @@ class FileReaderValidationTest < TestCase
         entry.crc32 ^= 1
         reader = entry.extractor_from(io)
         error = assert_raises(ZipKit::FileReader::SuspiciousArchive) { reader.extract(3) until reader.eof? }
-        assert_equal :crc32, error.check
+        assert_equal :checksum_mismatch, error.kind
         assert_same entry, error.entry
       end
     end
@@ -253,7 +303,7 @@ class FileReaderValidationTest < TestCase
 
     test "can be turned off" do
       io = zip_with_all_kinds_of_entries
-      entry = ZipKit::FileReader.read_zip_structure(io: io, validate: {crc32: false}).first
+      entry = ZipKit::FileReader.read_zip_structure(io: io, validate: SanityCheck.default.record(:checksum_mismatch)).first
       entry.crc32 ^= 1
       assert_equal "hello", extract(entry, io)
     end
@@ -333,9 +383,9 @@ class FileReaderValidationTest < TestCase
       begin
         io = StringIO.new(zip)
         Timeout.timeout(5) do
-          ZipKit::FileReader.read_zip_structure(io: io, validate: i.even?).first(5).each { |entry| extract(entry, io) }
+          ZipKit::FileReader.read_zip_structure(io: io, validate: [:raise, :record, :VERY_DANGEROUSLY_IGNORE][i % 3]).first(5).each { |entry| extract(entry, io) }
         end
-      rescue ZipKit::FileReader::ReadError, ZipKit::FileReader::MissingEOCD, ZipKit::FileReader::UnsupportedFeature
+      rescue ZipKit::FileReader::ReadError, ZipKit::FileReader::MissingEOCD, ZipKit::FileReader::UnsupportedFeature, ZipKit::FileReader::LocalHeaderPending
         next
       end
     end
@@ -352,13 +402,13 @@ class FileReaderValidationTest < TestCase
 
     def assert_refused(check, **options)
       error = assert_raises(ZipKit::FileReader::SuspiciousArchive) { ZipKit::FileReader.read_zip_structure(**options) }
-      assert_equal check, error.check
+      assert_equal check, error.kind
     end
 
     test "applies the maximum number of entries" do
       zip = zip_of([1, 1, 1])
-      assert_refused(:max_entries, io: zip, validate: {max_entries: 2})
-      assert_equal 3, ZipKit::FileReader.read_zip_structure(io: zip, validate: {max_entries: 3}).length
+      assert_refused(:too_many_entries, io: zip, validate: SanityCheck.default.raise_on(:too_many_entries, limit: 2))
+      assert_equal 3, ZipKit::FileReader.read_zip_structure(io: zip, validate: SanityCheck.default.raise_on(:too_many_entries, limit: 3)).length
     end
 
     test "applies the maximum size of the central directory before reading it" do
@@ -373,31 +423,24 @@ class FileReaderValidationTest < TestCase
 
       # Reading the central directory takes one more read than refusing it
       io = ReadMonitor.new(StringIO.new(zip))
-      assert_refused(:max_central_directory_size, io: io, validate: {max_central_directory_size: size - 1})
+      assert_refused(:oversized_central_directory, io: io, validate: SanityCheck.default.raise_on(:oversized_central_directory, limit: size - 1))
       reads_when_refused = io.num_reads
-      assert_equal 1, ZipKit::FileReader.read_zip_structure(io: io, read_local_headers: false, validate: {max_central_directory_size: size}).length
+      assert_equal 1, ZipKit::FileReader.read_zip_structure(io: io, read_local_headers: false, validate: SanityCheck.default.raise_on(:oversized_central_directory, limit: size)).length
       assert_equal reads_when_refused + 1, io.num_reads - reads_when_refused
     end
 
     test "applies the maximum total uncompressed size" do
       zip = zip_of([600, 600])
-      assert_refused(:max_total_uncompressed_size, io: zip, validate: {max_total_uncompressed_size: 1000})
-      assert_equal 2, ZipKit::FileReader.read_zip_structure(io: zip, validate: {max_total_uncompressed_size: 1200}).length
+      assert_refused(:excessive_uncompressed_size, io: zip, validate: SanityCheck.default.raise_on(:excessive_uncompressed_size, limit: 1000))
+      assert_equal 2, ZipKit::FileReader.read_zip_structure(io: zip, validate: SanityCheck.default.raise_on(:excessive_uncompressed_size, limit: 1200)).length
     end
 
     test "applies the compression ratio above the threshold only" do
       zip = zip_of([1024 * 1024])
       assert_equal 1, ZipKit::FileReader.read_zip_structure(io: zip).length
-      assert_refused(:max_compression_ratio, io: zip, validate: {compression_ratio_threshold: 1024})
+      assert_refused(:compression_bomb, io: zip, validate: SanityCheck.default.raise_on(:compression_bomb, threshold: 1024))
       assert_equal 1, ZipKit::FileReader.read_zip_structure(io: zip,
-        validate: {compression_ratio_threshold: 1024, max_compression_ratio: 1032}).length
-    end
-
-    test "refuses unknown options and wrong values" do
-      zip = zip_of([1])
-      [{overlap: false}, {overlaps: nil}, {max_entries: true}, {max_entries: -1}, nil, "yes"].each do |validate|
-        assert_raises(ArgumentError, validate.inspect) { ZipKit::FileReader.read_zip_structure(io: zip, validate: validate) }
-      end
+        validate: SanityCheck.default.raise_on(:compression_bomb, threshold: 1024, max_ratio: 1032)).length
     end
   end
 
@@ -412,22 +455,22 @@ class FileReaderValidationTest < TestCase
     test "raises for a suspicious entry instead of returning the entries recovered so far" do
       spoofed = {filename: "a.txt", compressed_size: 5, uncompressed_size: 2**50, storage_mode: 8}
       error = assert_raises(ZipKit::FileReader::SuspiciousArchive) { ZipKit::FileReader.read_zip_straight_ahead(io: header_of(**spoofed)) }
-      assert_equal :sizes, error.check
-      assert_equal 1, ZipKit::FileReader.read_zip_straight_ahead(io: header_of(**spoofed), validate: false).length
+      assert_equal :spoofed_size, error.kind
+      assert_equal 1, ZipKit::FileReader.read_zip_straight_ahead(io: header_of(**spoofed), validate: :record).length
     end
 
     test "applies the maximum number of entries" do
       headers = StringIO.new(header_of(filename: "a", compressed_size: 0, uncompressed_size: 0, storage_mode: 0).string * 5)
       error = assert_raises(ZipKit::FileReader::SuspiciousArchive) do
-        ZipKit::FileReader.read_zip_straight_ahead(io: headers, validate: {max_entries: 3})
+        ZipKit::FileReader.read_zip_straight_ahead(io: headers, validate: SanityCheck.default.raise_on(:too_many_entries, limit: 3))
       end
-      assert_equal :max_entries, error.check
+      assert_equal :too_many_entries, error.kind
     end
 
     test "refuses a path traversal" do
       evil = header_of(filename: "../a", compressed_size: 0, uncompressed_size: 0, storage_mode: 0)
       error = assert_raises(ZipKit::FileReader::SuspiciousArchive) { ZipKit::FileReader.read_zip_straight_ahead(io: evil) }
-      assert_equal :path_traversal, error.check
+      assert_equal :path_traversal, error.kind
     end
   end
 
@@ -489,7 +532,7 @@ class FileReaderValidationTest < TestCase
 
   test "reports what a disabled check would have raised for" do
     open_evil_zip("overlap_entry_inside_stored_entry") do |f|
-      archive = ZipKit::FileReader.read_zip_structure(io: f, validate: {overlaps: false})
+      archive = ZipKit::FileReader.read_zip_structure(io: f, validate: SanityCheck.default.record(:overlapping_entries))
       assert_equal [archive.last], archive.anomalies.grep(Anomaly::OverlappingEntries).map(&:entry)
     end
   end

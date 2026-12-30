@@ -18,7 +18,7 @@ module EvilPathZips
 
   # Filename (without extension) => the check which has to catch it, and the entries of the archive
   ARCHIVES = {
-    "empty_name" => [:paths, [{filename: ""}]],
+    "empty_name" => [:unsafe_filename, [{filename: ""}]],
     "traversal" => [:path_traversal, [{filename: "../../../../tmp/evil.txt"}]],
     "traversal_nested" => [:path_traversal, [{filename: "docs/../../evil.txt"}]],
     "traversal_at_end" => [:path_traversal, [{filename: "docs/.."}]],
@@ -26,28 +26,28 @@ module EvilPathZips
     "traversal_backslash" => [:path_traversal, [{filename: "..\\..\\evil.txt"}]],
     "traversal_percent_encoded" => [:path_traversal, [{filename: "docs/%2e%2e/%252E%252e%2fevil.txt"}]],
     "traversal_fullwidth" => [:path_traversal, [{filename: "docs/\uFF0E\uFF0E\uFF0F\u2025/evil.txt", gp_flags: UTF8}]],
-    "traversal_overlong_utf8" => [:filename_encoding, [{filename: "..\xC0\xAFevil.txt", gp_flags: UTF8}]],
+    "traversal_overlong_utf8" => [:unknown_filename_encoding, [{filename: "..\xC0\xAFevil.txt", gp_flags: UTF8}]],
     "traversal_lookalike_slash" => [:path_traversal, [{filename: "..\u2215evil.txt", gp_flags: UTF8}]],
-    "combining_characters" => [:paths, [{filename: "a" + "\u0301\u0316" * 500, gp_flags: UTF8}]],
-    "current_directory" => [:paths, [{filename: "./evil.txt"}]],
-    "empty_component" => [:paths, [{filename: "docs//evil.txt"}]],
+    "combining_characters" => [:unsafe_filename, [{filename: "a" + "\u0301\u0316" * 500, gp_flags: UTF8}]],
+    "current_directory" => [:unsafe_filename, [{filename: "./evil.txt"}]],
+    "empty_component" => [:unsafe_filename, [{filename: "docs//evil.txt"}]],
     "absolute" => [:path_traversal, [{filename: "/etc/cron.d/evil"}]],
     "home_directory" => [:path_traversal, [{filename: "~/.ssh/authorized_keys"}]],
     "home_directory_itself" => [:path_traversal, [{filename: "~root"}]],
     "drive_letter" => [:path_traversal, [{filename: "C:/Windows/evil.dll"}]],
     "unc" => [:path_traversal, [{filename: "\\\\attacker.example\\share\\evil.dll"}]],
-    "nul_byte" => [:paths, [{filename: "shell.php\0.jpg"}]],
-    "terminal_escape" => [:paths, [{filename: "\e[2Jreadme.txt"}]],
-    "newline" => [:paths, [{filename: "readme.txt\nforged log line"}]],
-    "c1_control" => [:paths, [{filename: "read\u009B2Jme.txt", gp_flags: UTF8}]],
-    "bidi_override" => [:paths, [{filename: "invoice\u202Efdp.exe", gp_flags: UTF8}]],
-    "unflagged_cp437" => [:filename_encoding, [{filename: "r\x82sum\x82.txt"}]],
-    "invalid_utf8" => [:filename_encoding, [{filename: "r\xE9sum\xE9.txt", gp_flags: UTF8}]],
-    "same_file_twice" => [:duplicate_paths, [{filename: "a.txt", body: "harmless"}, {filename: "b.txt"}, {filename: "a.txt", body: "evil"}]],
-    "file_as_directory" => [:duplicate_paths, [{filename: "a"}, {filename: "a-b"}, {filename: "a/b/evil.txt"}]],
-    "file_and_directory" => [:duplicate_paths, [{filename: "a/", mode: 0o040755}, {filename: "a"}]],
-    "symlink_write_through" => [:path_traversal, [{filename: "link", mode: 0o120777, body: "/tmp"}, {filename: "link/evil.txt"}]],
-    "symlink_write_through_different_case" => [:path_traversal, [{filename: "link", mode: 0o120777, body: "/tmp"}, {filename: "LINK/evil.txt"}]]
+    "nul_byte" => [:unsafe_filename, [{filename: "shell.php\0.jpg"}]],
+    "terminal_escape" => [:unsafe_filename, [{filename: "\e[2Jreadme.txt"}]],
+    "newline" => [:unsafe_filename, [{filename: "readme.txt\nforged log line"}]],
+    "c1_control" => [:unsafe_filename, [{filename: "read\u009B2Jme.txt", gp_flags: UTF8}]],
+    "bidi_override" => [:unsafe_filename, [{filename: "invoice\u202Efdp.exe", gp_flags: UTF8}]],
+    "unflagged_cp437" => [:unknown_filename_encoding, [{filename: "r\x82sum\x82.txt"}]],
+    "invalid_utf8" => [:unknown_filename_encoding, [{filename: "r\xE9sum\xE9.txt", gp_flags: UTF8}]],
+    "same_file_twice" => [:conflicting_paths, [{filename: "a.txt", body: "harmless"}, {filename: "b.txt"}, {filename: "a.txt", body: "evil"}]],
+    "file_as_directory" => [:conflicting_paths, [{filename: "a"}, {filename: "a-b"}, {filename: "a/b/evil.txt"}]],
+    "file_and_directory" => [:conflicting_paths, [{filename: "a/", mode: 0o040755}, {filename: "a"}]],
+    "symlink_write_through" => [:write_through_symlink, [{filename: "link", mode: 0o120777, body: "/tmp"}, {filename: "link/evil.txt"}]],
+    "symlink_write_through_different_case" => [:write_through_symlink, [{filename: "link", mode: 0o120777, body: "/tmp"}, {filename: "LINK/evil.txt"}]]
   }.freeze
 
   # These get read, but the entry can be asked whether it is something special. Filename => the method which

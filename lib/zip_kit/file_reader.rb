@@ -13,7 +13,7 @@ require "stringio"
 # By default the reader refuses archives which look like they have been crafted to attack you: ZIP bombs,
 # overlapping entries, spoofed sizes, paths which lead outside of the directory you unpack to and
 # so forth. It raises {SuspiciousArchive} when it finds one, and the message explains what the suspected
-# attack is. See {Validation} for the list of the checks and for how to turn them off, or adjust them,
+# attack is. See {SanityCheck} for the list of what we look for, and for how to turn it off or adjust it
 # with the `validate:` option.
 #
 # Some archives are odd, but not in a way which affects reading them with `FileReader`. For example, the local header
@@ -22,7 +22,7 @@ require "stringio"
 #
 # There are still things you need to take care of:
 #
-# * Set `max_total_uncompressed_size`, there is no limit by default. A large archive can
+# * Set the limit of `:excessive_uncompressed_size`, there is none by default. A large archive can
 #   contain a lot of data without there being anything suspicious about it.
 # * An archive can contain other archives. The reader does not open those, but if you do - every one of
 #   them needs to be validated, and you need to limit how deep you go. Some archives contain themselves.
@@ -81,12 +81,12 @@ require "stringio"
 # it involves a much larger number of reads (1 read from the IO per entry in the ZIP).
 
 class ZipKit::FileReader
-  require_relative "file_reader/stored_reader"
-  require_relative "file_reader/inflating_reader"
-  require_relative "file_reader/validation"
   require_relative "file_reader/archive"
   require_relative "file_reader/anomaly"
+  require_relative "file_reader/sanity_check"
   require_relative "file_reader/anomaly_detector"
+  require_relative "file_reader/stored_reader"
+  require_relative "file_reader/inflating_reader"
   require_relative "file_reader/symlink_resolver"
 
   ReadError = Class.new(StandardError)
@@ -94,7 +94,7 @@ class ZipKit::FileReader
   InvalidStructure = Class.new(ReadError)
 
   # Raised when an archive looks like it has been crafted to attack whoever reads it. The message
-  # explains the suspected mechanism, and which option turns the check off.
+  # explains the suspected mechanism, and how to read the archive regardless.
   class SuspiciousArchive < InvalidStructure
     # @return [Anomaly] what we have found
     attr_reader :anomaly
@@ -103,16 +103,15 @@ class ZipKit::FileReader
     def initialize(anomaly)
       @anomaly = anomaly
       message = anomaly.message
-      if check
-        turned_off = Validation::LIMITS.key?(check) ? nil : false
-        message += " If you trust this archive, disable the check with `validate: {#{check}: #{turned_off.inspect}}`"
+      if SanityCheck.adjustable?(anomaly.kind)
+        message += " If you trust this archive, read it anyway with `validate: ZipKit::FileReader::SanityCheck.default.record(#{anomaly.kind.inspect})`"
       end
       super(message)
     end
 
-    # @return [Symbol, nil] the name of the {Validation} option which governs the check that failed, if there is one
-    def check
-      anomaly.class.option
+    # @return [Symbol] the name of the anomaly, see {SanityCheck}
+    def kind
+      anomaly.kind
     end
 
     # @return [ZipEntry, nil] the offending entry, if the problem is with a specific entry
@@ -204,17 +203,17 @@ class ZipKit::FileReader
     # @return [String, nil] the filename from the Info-ZIP Unicode path extra field, if there is one
     attr_accessor :unicode_path
 
-    # @return [Validation] the checks to perform when extracting the entry
-    attr_writer :validation
+    # @return [SanityCheck] what to check for when extracting the entry
+    attr_writer :sanity_check
 
     # Returns a reader for the actual compressed data of the entry.
     #
     #   reader = entry.extractor_from(source_file)
     #   outfile << reader.extract(512 * 1024) until reader.eof?
     #
-    # The reader raises {InvalidStructure} if the data is damaged, ends prematurely or inflates past the declared
-    # uncompressed size, and {SuspiciousArchive} if it inflates to less than that or does not match the CRC32.
-    # The latter two can only be found out at the very end, once you already have most of the data - so do not
+    # The reader raises {InvalidStructure} if the data is damaged or ends prematurely, and {SuspiciousArchive} if it does not inflate
+    # to the declared uncompressed size or does not match the CRC32 - unless the {SanityCheck} used for reading the archive says otherwise.
+    # A CRC32 mismatch, or too little data, can only be found out at the very end, once you already have most of the data - so do not
     # use what you have extracted until the reader is at `eof?`. For an empty entry a CRC32 mismatch raises right away.
     #
     # The argument of `extract` is how many bytes of _compressed_ data to read, and those can inflate to a thousand times as much.
@@ -230,9 +229,9 @@ class ZipKit::FileReader
       from_io.seek(compressed_data_offset, IO::SEEK_SET)
       case storage_mode
       when 8
-        InflatingReader.new(from_io, self, AnomalyDetector.new(validation))
+        InflatingReader.new(from_io, self, AnomalyDetector.new(sanity_check))
       when 0
-        StoredReader.new(from_io, self, AnomalyDetector.new(validation))
+        StoredReader.new(from_io, self, AnomalyDetector.new(sanity_check))
       else
         raise UnsupportedFeature, "Unsupported storage mode for reading - %<storage_mode>d" %
           {storage_mode: storage_mode}
@@ -357,8 +356,8 @@ class ZipKit::FileReader
       unix_mode & TYPE_MASK
     end
 
-    def validation
-      @validation ||= Validation.new
+    def sanity_check
+      @sanity_check ||= SanityCheck.default
     end
   end
 
@@ -377,13 +376,13 @@ class ZipKit::FileReader
   #   (since the reads have not been performed yet). As a rule, this option can be left in it's
   #   default setting (`true`) unless you want to _only_ read the central directory, or you need
   #   to limit the number of HTTP requests.
-  # @param validate[Boolean, Hash] which safety checks to perform. `true` performs all of them, `false` none,
-  #   and a Hash adjusts them one by one, like `{filename_encoding: false, max_compression_ratio: 500}`. See {Validation}
+  # @param validate[Symbol, SanityCheck] what to do about anomalies. `:raise` raises for the harmful ones and records the rest, `:record`
+  #   only records, and `:VERY_DANGEROUSLY_IGNORE` does not look for any. Use a {SanityCheck} to choose per anomaly, or to adjust the limits
   # @raise [SuspiciousArchive] if one of the safety checks fails
   # @return [Archive] the entries within the ZIP being parsed, and the anomalies
-  def read_zip_structure(io:, read_local_headers: true, validate: true)
-    validation = Validation.from(validate)
-    detector = AnomalyDetector.new(validation)
+  def read_zip_structure(io:, read_local_headers: true, validate: :raise)
+    sanity_check = SanityCheck.from(validate)
+    detector = AnomalyDetector.new(sanity_check)
 
     zip_file_size = io.size
     eocd_offset = get_eocd_offset(io, zip_file_size, detector)
@@ -443,7 +442,7 @@ class ZipKit::FileReader
     # leads to somewhere inside of the central directory we have just read, or to nothing in particular
     end_of_entries = cdir_location + central_directory_io.tell
     location_by_size = cdir_end - cdir_size
-    second_cdir_location = location_by_size if location_by_size >= end_of_entries && central_directory_at?(io, location_by_size, cdir_end)
+    second_cdir_location = location_by_size if !detector.ignores?(Anomaly::PlantedCentralDirectory) && location_by_size >= end_of_entries && central_directory_at?(io, location_by_size, cdir_end)
 
     detector.detect(AnomalyDetector::CENTRAL_DIRECTORY,
       num_entries: num_files,
@@ -454,7 +453,7 @@ class ZipKit::FileReader
 
     read_local_headers(entries, io, detector, cdir_location) if read_local_headers
 
-    entries.each { |e| e.validation = validation }
+    entries.each { |e| e.sanity_check = sanity_check }
     Archive.new(entries, detector.anomalies)
   end
 
@@ -471,22 +470,21 @@ class ZipKit::FileReader
   #
   # @param io[#tell, #read, #seek] the IO-ish object to read the local file
   # headers from
-  # @param validate[Boolean, Hash] which safety checks to perform, see {#read_zip_structure}. The checks
-  # which need the central directory do not get performed. Several entries with the same path get reported but do not
-  # raise: if writing a file failed and got retried ({ZipKit::Streamer#rollback!}) both attempts are going to be there,
-  # and only the central directory knows which one is good.
+  # @param validate[Symbol, SanityCheck] what to do about anomalies, see {#read_zip_structure}. What needs the central directory does
+  #   not get looked at. By default several entries with the same path get recorded and do not raise: if writing a file failed and got
+  #   retried ({ZipKit::Streamer#rollback!}) both attempts are going to be there, and only the central directory knows which one is good.
   # @raise [SuspiciousArchive] if one of the safety checks fails
   # @return [Archive] the entries that could be recovered before hitting EOF, and the anomalies
-  def read_zip_straight_ahead(io:, validate: true)
-    validation = Validation.from(validate)
-    detector = AnomalyDetector.new(validation, only_report: [Anomaly::ConflictingPaths])
+  def read_zip_straight_ahead(io:, validate: :raise)
+    sanity_check = (validate == :raise) ? SanityCheck.default.record(:conflicting_paths) : SanityCheck.from(validate)
+    detector = AnomalyDetector.new(sanity_check)
 
     entries, stopped_at = recover_entries(io, detector)
     detector.detect(AnomalyDetector::RECOVERED_ENTRIES,
       entries: entries,
       stopped_at: stopped_at,
-      following_signature: read_signature_at(io, stopped_at))
-    entries.each { |e| e.validation = validation }
+      following_signature: (read_signature_at(io, stopped_at) unless detector.ignores?(Anomaly::IncompleteRecovery)))
+    entries.each { |e| e.sanity_check = sanity_check }
     Archive.new(entries, detector.anomalies)
   end
 
@@ -621,7 +619,8 @@ class ZipKit::FileReader
                                   cannot be found"
       end
       entries << entry
-      detector.detect([Anomaly::TooManyEntries], num_entries: entries.length)
+      # Finding out once is enough if it does not raise
+      detector.detect([Anomaly::TooManyEntries], num_entries: entries.length) if detector.anomalies.empty?
       next_local_header_offset = entry.compressed_data_offset + entry.compressed_size
       log do
         "Recovered a local file file header at offset %<cur_offset>d, seeking to the next at %<header_offset>d" %
@@ -655,8 +654,13 @@ class ZipKit::FileReader
         "Reading the local header for entry %<filename>s at offset %<offset>d" %
           {filename: entry.filename, offset: entry.local_file_header_offset}
       end
-      seek(io, entry.local_file_header_offset)
-      local_header = read_local_file_header(io: io)
+      begin
+        seek(io, entry.local_file_header_offset)
+        local_header = read_local_file_header(io: io)
+      rescue ReadError, RangeError => e # RangeError is raised if offset exceeds int32/int64 range
+        detector.detect(AnomalyDetector::MISSING_LOCAL_HEADER, entry: entry, error: e)
+        next
+      end
       entry.compressed_data_offset = local_header.compressed_data_offset
 
       detector.detect(AnomalyDetector::LOCAL_HEADER,

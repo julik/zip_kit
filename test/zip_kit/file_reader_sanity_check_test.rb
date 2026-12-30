@@ -1,0 +1,90 @@
+require "test_helper"
+
+class FileReaderSanityCheckTest < TestCase
+  SanityCheck = ZipKit::FileReader::SanityCheck
+  Anomaly = ZipKit::FileReader::Anomaly
+
+  def reactions_of(sanity_check, *kinds)
+    kinds.map { |kind| sanity_check.reaction_to(kind) }
+  end
+
+  test "has three stock ones, which have a symbol each" do
+    kinds = [:path_traversal, :similar_filenames]
+    {
+      raise: [SanityCheck.default, [:raise, :record]],
+      record: [SanityCheck.record_all, [:record, :record]],
+      VERY_DANGEROUSLY_IGNORE: [SanityCheck.very_dangerously_ignore_all, [:ignore, :ignore]]
+    }.each do |option, (sanity_check, reactions)|
+      assert_same sanity_check, SanityCheck.from(option)
+      assert_equal reactions, reactions_of(sanity_check, *kinds)
+    end
+    assert_same SanityCheck.default, SanityCheck.from(SanityCheck.default)
+  end
+
+  test "adjusts just the anomalies which get named" do
+    sanity_check = SanityCheck.default.raise_on(:local_header_mismatch).record(:path_traversal, :unsafe_filename).ignore(:similar_filenames)
+    assert_equal [:raise, :record, :record, :ignore], reactions_of(sanity_check, :local_header_mismatch, :path_traversal, :unsafe_filename, :similar_filenames)
+    assert_equal [:raise, :record], reactions_of(sanity_check, :write_through_symlink, :unportable_filename)
+
+    only_traversal = SanityCheck.very_dangerously_ignore_all.raise_on(:path_traversal)
+    assert_equal [:raise, :ignore], reactions_of(only_traversal, :path_traversal, :too_many_entries)
+  end
+
+  test "never changes" do
+    SanityCheck.default.ignore(:path_traversal).raise_on(:too_many_entries, limit: 1)
+    assert_equal :raise, SanityCheck.default.reaction_to(:path_traversal)
+    assert_equal({limit: 500_000}, SanityCheck.default.settings_for(:too_many_entries))
+    assert_predicate SanityCheck.default, :frozen?
+  end
+
+  test "adjusts the settings and keeps the ones which do not get named" do
+    sanity_check = SanityCheck.default.raise_on(:compression_bomb, max_ratio: 50)
+    assert_equal({max_ratio: 50, threshold: 100 * 1024 * 1024}, sanity_check.settings_for(:compression_bomb))
+    sanity_check = sanity_check.record(:compression_bomb, threshold: nil)
+    assert_equal({max_ratio: 50, threshold: nil}, sanity_check.settings_for(:compression_bomb))
+    assert_equal :record, sanity_check.reaction_to(:compression_bomb)
+  end
+
+  test "refuses what it does not know" do
+    check = SanityCheck.default
+    [
+      -> { check.ignore(:path_traversals) },
+      -> { check.ignore },
+      -> { check.raise_on(:unsafe_symlink) }, # SymlinkResolver always raises
+      -> { check.raise_on(:too_many_entries, max: 5) },
+      -> { check.raise_on(:path_traversal, limit: 5) },
+      -> { check.raise_on(:too_many_entries, :path_traversal, limit: 5) },
+      -> { check.raise_on(:too_many_entries, limit: -1) },
+      -> { check.raise_on(:too_many_entries, limit: true) }
+    ].each { |blk| assert_raises(ArgumentError, &blk) }
+    assert_match(/available are .+:path_traversal/, assert_raises(ArgumentError) { check.ignore(:nope) }.message)
+
+    [true, false, nil, :ignore, {too_many_entries: 5}].each do |option|
+      assert_raises(ArgumentError, option.inspect) { ZipKit::FileReader.read_zip_structure(io: StringIO.new, validate: option) }
+    end
+  end
+
+  test "can make a harmless anomaly raise" do
+    out = StringIO.new("".b)
+    ZipKit::Streamer.open(out) { |zip| ["Readme", "README"].each { |name| zip.write_stored_file(name) { |sink| } } }
+    assert_equal 2, ZipKit::FileReader.read_zip_structure(io: out).length
+    error = assert_raises(ZipKit::FileReader::SuspiciousArchive) do
+      ZipKit::FileReader.read_zip_structure(io: out, validate: SanityCheck.default.raise_on(:similar_filenames))
+    end
+    assert_equal :similar_filenames, error.kind
+  end
+
+  test "has a documented name for every anomaly" do
+    documentation = File.read(File.expand_path("../../lib/zip_kit/file_reader/sanity_check.rb", __dir__))
+    (Anomaly.constants.map { |name| Anomaly.const_get(name) }.grep(Class) - [Anomaly::UnsafeSymlink]).each do |anomaly_class|
+      assert_includes documentation, "`:#{anomaly_class.kind}`"
+    end
+    assert_equal :zip64_eocd_mismatch, Anomaly::Zip64EOCDMismatch.kind
+    assert_equal :multiple_eocd_records, Anomaly::MultipleEOCDRecords.kind
+  end
+
+  test "describes itself" do
+    assert_equal "#<ZipKit::FileReader::SanityCheck :raise, too_many_entries: raise limit=5, similar_filenames: ignore>",
+      SanityCheck.default.raise_on(:too_many_entries, limit: 5).ignore(:similar_filenames).inspect
+  end
+end

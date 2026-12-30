@@ -3,7 +3,7 @@
 # A filename which is neither ASCII nor UTF-8. Whether it has been flagged as UTF-8 does not matter, since archives made on
 # macOS do not have the flag.
 class ZipKit::FileReader::Anomaly::UnknownFilenameEncoding < ZipKit::FileReader::Anomaly
-  governed_by :filename_encoding
+  harmful!
 
   UTF8_FLAG = 0x0800
   private_constant :UTF8_FLAG

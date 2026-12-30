@@ -2,7 +2,7 @@
 
 # An entry which inflates to less data than it declares. We stop inflating once there is more than it declares.
 class ZipKit::FileReader::Anomaly::UncompressedSizeMismatch < ZipKit::FileReader::Anomaly
-  governed_by :sizes
+  harmful!
 
   # @param actual_uncompressed_size[Integer] how many bytes we have extracted
   def self.detect(entry:, actual_uncompressed_size:, **)

@@ -3,7 +3,7 @@
 # A filename which is empty, disguises itself, or can be spelled in several ways. If it leads outside of the
 # directory the archive gets unpacked to it is a {PathTraversal}.
 class ZipKit::FileReader::Anomaly::UnsafeFilename < ZipKit::FileReader::Anomaly
-  governed_by :paths
+  harmful!
 
   CONTROL_CHARACTERS = /[\x00-\x1F\x7F]/
   # C1 controls, and the line and paragraph separators

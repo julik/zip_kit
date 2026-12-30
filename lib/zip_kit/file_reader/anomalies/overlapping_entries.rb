@@ -2,7 +2,7 @@
 
 # Entries which share bytes with one another, or with the central directory
 class ZipKit::FileReader::Anomaly::OverlappingEntries < ZipKit::FileReader::Anomaly
-  governed_by :overlaps
+  harmful!
 
   # The fixed-size fields of a local header. The filename and the extra field add to that, but their
   # sizes in the local header can differ from the ones in the central directory

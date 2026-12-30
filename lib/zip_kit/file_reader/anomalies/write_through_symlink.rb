@@ -3,7 +3,7 @@
 # An entry which gets written to wherever a symlink points, instead of where its filename says. That is the case for "link/f" if
 # "link" is a symlink, and for another entry called "link". On macOS and Windows "LINK/f" does the same.
 class ZipKit::FileReader::Anomaly::WriteThroughSymlink < ZipKit::FileReader::Anomaly
-  governed_by :path_traversal
+  harmful!
 
   Paths = ZipKit::FileReader::Anomaly::Paths
   private_constant :Paths

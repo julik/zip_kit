@@ -141,7 +141,7 @@ class FileReaderRollbackTest < TestCase
     test "still refuses a path traversal" do
       io = zip { |streamer| add(streamer, "../evil.txt", "boo") }
       error = assert_raises(ZipKit::FileReader::SuspiciousArchive) { recover(io) }
-      assert_equal :path_traversal, error.check
+      assert_equal :path_traversal, error.kind
     end
   end
 end

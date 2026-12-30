@@ -22,7 +22,7 @@ class FileReaderSymlinkResolverTest < TestCase
     error = assert_raises(ZipKit::FileReader::UnsafeSymlink) { realpath(files, filename) }
     assert_match message, error.message
     assert_equal filename.b, error.entry.filename
-    assert_nil error.check
+    assert_equal :unsafe_symlink, error.kind
     refute_match(/validate:/, error.message) # There is no option to turn this off
   end
 

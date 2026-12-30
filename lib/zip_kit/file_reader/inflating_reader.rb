@@ -2,11 +2,13 @@
 
 # Rubocop: convention: Missing top-level class documentation comment.
 class ZipKit::FileReader::InflatingReader
+  Anomaly = ZipKit::FileReader::Anomaly
+
   # How much a single `extract` may return, unless the caller asks to read more than that
   MAX_INFLATED_BYTES = 16 * 1024 * 1024
   # The limit only gets checked in between these, and each can inflate to about 4 MB
   COMPRESSED_SLICE_SIZE = 4 * 1024
-  private_constant :MAX_INFLATED_BYTES, :COMPRESSED_SLICE_SIZE
+  private_constant :Anomaly, :MAX_INFLATED_BYTES, :COMPRESSED_SLICE_SIZE
 
   def initialize(from_io, entry, detector)
     @io = from_io
@@ -14,6 +16,8 @@ class ZipKit::FileReader::InflatingReader
     @compressed_data_size = entry.compressed_size
     @uncompressed_data_size = entry.uncompressed_size
     @detector = detector
+    @compute_crc32 = !detector.ignores?(Anomaly::ChecksumMismatch)
+    @stop_at_declared_size = detector.raises_on?(Anomaly::UncompressedSizeMismatch)
     @crc32 = 0
     @already_read = 0
     @already_inflated = 0
@@ -38,10 +42,11 @@ class ZipKit::FileReader::InflatingReader
     inflated = "".b
     append = ->(chunk) do
       @already_inflated += chunk.bytesize
-      if @already_inflated > @uncompressed_data_size
-        raise ZipKit::FileReader::InvalidStructure, "The entry inflates to more than its declared uncompressed size of #{@uncompressed_data_size} bytes"
+      if @stop_at_declared_size && @already_inflated > @uncompressed_data_size
+        raise ZipKit::FileReader::SuspiciousArchive.new(Anomaly::UncompressedSizeMismatch.new("The entry inflates to more than its declared uncompressed size of #{@uncompressed_data_size} bytes. " \
+          "The size is likely spoofed to get past size limits.", entry: @entry))
       end
-      @crc32 = Zlib.crc32(chunk, @crc32)
+      @crc32 = Zlib.crc32(chunk, @crc32) if @compute_crc32
       inflated << chunk
     end
     until pending.zero? || @zlib_inflater.finished? || (max_inflated_bytes && inflated.bytesize >= max_inflated_bytes)

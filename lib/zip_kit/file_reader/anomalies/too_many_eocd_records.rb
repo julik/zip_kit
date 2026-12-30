@@ -3,7 +3,7 @@
 # More end of central directory records than we are prepared to examine. The comment of each one has to reach exactly to the end of
 # the archive, so this does not happen by accident.
 class ZipKit::FileReader::Anomaly::TooManyEOCDRecords < ZipKit::FileReader::Anomaly
-  governed_by :central_directory
+  harmful!
 
   # @param eocd_offsets[Array<Integer>] the offsets of everything which looks like an EOCD record
   # @param max_eocd_candidates[Integer] how many of them we examine
