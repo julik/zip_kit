@@ -284,13 +284,13 @@ ZipKit::FileReader.read_zip_structure(io: file, validate: {filename_encoding: fa
 ```
 
 See `ZipKit::FileReader::Validation` for all the checks and limits. Things which are odd about an archive but do not affect
-reading it do not raise. To find out about them, pass anything which responds to `<<`:
+reading it do not raise. They are available from the returned object, which otherwise behaves like
+a list of entries:
 
 ```ruby
-anomalies = []
-entries = ZipKit::FileReader.read_zip_structure(io: file, anomalies: anomalies)
-anomalies.each { |anomaly| logger.info(anomaly.message) }
-anomalies.grep(ZipKit::FileReader::Anomaly::LocalHeaderMismatch).map(&:entry)
+archive = ZipKit::FileReader.read_zip_structure(io: file)
+archive.anomalies.each { |anomaly| logger.info(anomaly.message) }
+archive.anomalies.grep(ZipKit::FileReader::Anomaly::LocalHeaderMismatch).map(&:entry)
 ```
 
 This includes everything the checks you have turned off would have raised for.
@@ -299,8 +299,8 @@ Symlinks get read like all the other entries, so check before you extract. If yo
 tells where they lead and raises `UnsafeSymlink` if that is not a file or a directory in the same archive:
 
 ```ruby
-symlinks = ZipKit::FileReader::SymlinkResolver.new(entries: entries, io: file)
-entries.select(&:symlink?).each do |entry|
+symlinks = ZipKit::FileReader::SymlinkResolver.new(entries: archive, io: file)
+archive.select(&:symlink?).each do |entry|
   symlinks.realpath(entry) #=> "Versions/A/Resources"
   entry.symlink_target_from(file) #=> "../Versions/Current/Resources", which is what you give to `File.symlink`
 end

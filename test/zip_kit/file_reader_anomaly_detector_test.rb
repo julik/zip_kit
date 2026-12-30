@@ -19,14 +19,10 @@ class FileReaderAnomalyDetectorTest < TestCase
     end
   end
 
-  class NeverLooksAt < Anomaly
-    def self.detect(**)
-      raise "should not have been called"
-    end
-  end
-
-  def detect(classes, destination: nil, validate: true, entries: [Object.new])
-    Detector.new(Validation.from(validate), destination).detect(classes, entries: entries)
+  def detect(classes, validate: true, entries: [Object.new], **options)
+    detector = Detector.new(Validation.from(validate), **options)
+    detector.detect(classes, entries: entries)
+    detector.anomalies
   end
 
   test "raises for the first anomaly with an enabled option" do
@@ -39,27 +35,20 @@ class FileReaderAnomalyDetectorTest < TestCase
   end
 
   test "reports the anomalies which do not raise" do
-    detect([Harmless, Harmful], destination: (anomalies = []), validate: {paths: false})
+    anomalies = detect([Harmless, Harmful], validate: {paths: false})
     assert_equal [Harmless, Harmful], anomalies.map(&:class)
-  end
-
-  test "does not look for anomalies nobody wants to know about" do
-    detect([NeverLooksAt, Harmful], validate: {paths: false})
   end
 
   test "reports at most 100 of a kind, and an entry only once per kind" do
     entries = Array.new(150) { Object.new }
-    detect([Harmless, Harmful], destination: (anomalies = []), validate: false, entries: entries)
+    anomalies = detect([Harmless, Harmful], validate: false, entries: entries)
     assert_equal({Harmless => 100, Harmful => 100}, anomalies.group_by(&:class).transform_values(&:length))
 
-    detect([Harmless, Harmless], destination: (anomalies = []), entries: entries.first(2))
-    assert_equal 2, anomalies.length
+    assert_equal 2, detect([Harmless, Harmless], entries: entries.first(2)).length
   end
 
   test "can be told to only report some of the anomalies" do
-    detector = Detector.new(Validation.new, anomalies = [], only_report: [Harmful])
-    detector.detect([Harmful], entries: [Object.new])
-    assert_equal [Harmful], anomalies.map(&:class)
+    assert_equal [Harmful], detect([Harmful], only_report: [Harmful]).map(&:class)
   end
 
   test "passes the limits on" do

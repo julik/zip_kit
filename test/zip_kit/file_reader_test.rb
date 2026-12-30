@@ -74,7 +74,7 @@ class FileReaderTest < TestCase
       zipfile.rewind
       recovered_entries = ZipKit::FileReader.read_zip_straight_ahead(io: zipfile)
       assert_equal 1, recovered_entries.length
-      entry = recovered_entries.shift
+      entry = recovered_entries.first
       assert_equal 0xFFFFFFFFFF, entry.compressed_size
     end
 

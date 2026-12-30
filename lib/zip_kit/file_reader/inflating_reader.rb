@@ -14,7 +14,6 @@ class ZipKit::FileReader::InflatingReader
     @compressed_data_size = entry.compressed_size
     @uncompressed_data_size = entry.uncompressed_size
     @detector = detector
-    @compute_crc32 = detector.wants?(ZipKit::FileReader::Anomaly::ChecksumMismatch)
     @crc32 = 0
     @already_read = 0
     @already_inflated = 0
@@ -42,7 +41,7 @@ class ZipKit::FileReader::InflatingReader
       if @already_inflated > @uncompressed_data_size
         raise ZipKit::FileReader::InvalidStructure, "The entry inflates to more than its declared uncompressed size of #{@uncompressed_data_size} bytes"
       end
-      @crc32 = Zlib.crc32(chunk, @crc32) if @compute_crc32
+      @crc32 = Zlib.crc32(chunk, @crc32)
       inflated << chunk
     end
     until pending.zero? || @zlib_inflater.finished? || (max_inflated_bytes && inflated.bytesize >= max_inflated_bytes)
@@ -60,6 +59,11 @@ class ZipKit::FileReader::InflatingReader
   def eof?
     # Some writers mark empty entries as deflated, but do not output an empty deflate stream for them
     @zlib_inflater.finished? || (@compressed_data_size.zero? && @uncompressed_data_size.zero?)
+  end
+
+  # @return [Array<ZipKit::FileReader::Anomaly>] what is odd about the data but did not raise. Complete once we are at `eof?`
+  def anomalies
+    @detector.anomalies
   end
 
   private

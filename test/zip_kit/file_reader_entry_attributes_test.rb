@@ -88,8 +88,9 @@ class FileReaderEntryAttributesTest < TestCase
 
   context "with honest archives" do
     def assert_reads_without_anomalies(num_entries, io)
-      assert_equal num_entries, ZipKit::FileReader.read_zip_structure(io: io, anomalies: (anomalies = [])).length
-      assert_empty anomalies
+      archive = ZipKit::FileReader.read_zip_structure(io: io)
+      assert_equal num_entries, archive.length
+      assert_empty archive.anomalies
     end
 
     test "permits the output of Streamer" do
@@ -122,8 +123,9 @@ class FileReaderEntryAttributesTest < TestCase
         zip << "a"
       end
       out.rewind
-      assert_equal 1, ZipKit::FileReader.read_zip_straight_ahead(io: out, anomalies: (anomalies = [])).length
-      assert_empty anomalies
+      archive = ZipKit::FileReader.read_zip_straight_ahead(io: out)
+      assert_equal 1, archive.length
+      assert_empty archive.anomalies
     end
   end
 end

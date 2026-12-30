@@ -7,7 +7,6 @@ class ZipKit::FileReader::StoredReader
     @entry = entry
     @compressed_data_size = entry.compressed_size
     @detector = detector
-    @compute_crc32 = detector.wants?(ZipKit::FileReader::Anomaly::ChecksumMismatch)
     @crc32 = 0
     @already_read = 0
     detect_anomalies if eof?
@@ -34,15 +33,18 @@ class ZipKit::FileReader::StoredReader
     end
 
     @already_read += compressed_chunk.bytesize
-    if @compute_crc32
-      @crc32 = Zlib.crc32(compressed_chunk, @crc32)
-      detect_anomalies if eof?
-    end
+    @crc32 = Zlib.crc32(compressed_chunk, @crc32)
+    detect_anomalies if eof?
     compressed_chunk
   end
 
   def eof?
     @already_read >= @compressed_data_size
+  end
+
+  # @return [Array<ZipKit::FileReader::Anomaly>] what is odd about the data but did not raise. Complete once we are at `eof?`
+  def anomalies
+    @detector.anomalies
   end
 
   private

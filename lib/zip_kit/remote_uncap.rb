@@ -12,7 +12,7 @@ module ZipKit::RemoteUncap
   # @param reader_class[Class] which class to use for reading
   # @param options_for_zip_reader[Hash] any additional options to give to
   # {ZipKit::FileReader} when reading
-  # @return [Array<ZipKit::FileReader::ZipEntry>] metadata about the
+  # @return [ZipKit::FileReader::Archive] metadata about the
   # files within the remote archive
   def self.files_within_zip_at(uri, reader_class: ZipKit::FileReader, **options_for_zip_reader)
     fake_io = ZipKit::RemoteIO.new(uri)

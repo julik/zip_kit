@@ -79,11 +79,9 @@ class FileReaderValidationTest < TestCase
 
   REPORTED.each do |name, (anomaly_class, message, filenames)|
     test "reads and reports #{name}" do
-      anomalies = []
-      assert_equal filenames, read_evil_zip(name, anomalies: anomalies).map(&:filename)
-      assert_match message, anomalies.grep(anomaly_class).map(&:message).first
-
-      assert_equal filenames, read_evil_zip(name).map(&:filename)
+      archive = read_evil_zip(name)
+      assert_equal filenames, archive.map(&:filename)
+      assert_match message, archive.anomalies.grep(anomaly_class).map(&:message).first
     end
   end
 
@@ -92,10 +90,9 @@ class FileReaderValidationTest < TestCase
       entry = ZipKit::FileReader.read_zip_structure(io: f).first
       assert_equal "hello", extract(entry, f)
 
-      anomalies = []
-      reader = entry.extractor_from(f, anomalies: anomalies)
+      reader = entry.extractor_from(f)
       reader.extract(1) until reader.eof?
-      assert_equal [[Anomaly::ExcessCompressedData, entry]], anomalies.map { |a| [a.class, a.entry] }
+      assert_equal [[Anomaly::ExcessCompressedData, entry]], reader.anomalies.map { |a| [a.class, a.entry] }
     end
   end
 
@@ -336,7 +333,7 @@ class FileReaderValidationTest < TestCase
       begin
         io = StringIO.new(zip)
         Timeout.timeout(5) do
-          ZipKit::FileReader.read_zip_structure(io: io, validate: i.even?, anomalies: []).first(5).each { |entry| extract(entry, io) }
+          ZipKit::FileReader.read_zip_structure(io: io, validate: i.even?).first(5).each { |entry| extract(entry, io) }
         end
       rescue ZipKit::FileReader::ReadError, ZipKit::FileReader::MissingEOCD, ZipKit::FileReader::UnsupportedFeature
         next
@@ -448,9 +445,9 @@ class FileReaderValidationTest < TestCase
     end
 
     def assert_reads_cleanly(io, filenames, anomalies: [])
-      reported = []
-      assert_equal filenames, ZipKit::FileReader.read_zip_structure(io: io, anomalies: reported).map(&:filename)
-      assert_equal anomalies, reported.map(&:class)
+      archive = ZipKit::FileReader.read_zip_structure(io: io)
+      assert_equal filenames, archive.map(&:filename)
+      assert_equal anomalies, archive.anomalies.map(&:class)
     end
 
     test "reads an archive with stored Word documents in any position" do
@@ -492,8 +489,8 @@ class FileReaderValidationTest < TestCase
 
   test "reports what a disabled check would have raised for" do
     open_evil_zip("overlap_entry_inside_stored_entry") do |f|
-      entries = ZipKit::FileReader.read_zip_structure(io: f, validate: {overlaps: false}, anomalies: (anomalies = []))
-      assert_equal [entries.last], anomalies.grep(Anomaly::OverlappingEntries).map(&:entry)
+      archive = ZipKit::FileReader.read_zip_structure(io: f, validate: {overlaps: false})
+      assert_equal [archive.last], archive.anomalies.grep(Anomaly::OverlappingEntries).map(&:entry)
     end
   end
 
@@ -506,9 +503,9 @@ class FileReaderValidationTest < TestCase
     offsets.each_with_index { |at, i| writer.write_central_directory_file_header(io: out, local_file_header_location: at, filename: "central-#{i}", **options) }
     writer.write_end_of_central_directory(io: out, start_of_central_directory_location: cdir_at, central_directory_size: out.tell - cdir_at, num_files_in_archive: 150)
 
-    anomalies = []
-    assert_equal 150, ZipKit::FileReader.read_zip_structure(io: out, anomalies: anomalies).length
-    assert_equal [Anomaly::LocalHeaderMismatch] * 100, anomalies.map(&:class)
+    archive = ZipKit::FileReader.read_zip_structure(io: out)
+    assert_equal 150, archive.length
+    assert_equal [Anomaly::LocalHeaderMismatch] * 100, archive.anomalies.map(&:class)
   end
 
   context "with harmless archives" do
@@ -536,10 +533,10 @@ class FileReaderValidationTest < TestCase
         zip.write_stored_file("dir/.keep") { |sink| }
         zip.write_deflated_file("dir/deflated.lock") { |sink| }
       end
-      entries = ZipKit::FileReader.read_zip_structure(io: out, anomalies: (anomalies = []))
+      entries = ZipKit::FileReader.read_zip_structure(io: out)
       assert_equal [".lock", "dir/.keep", "dir/deflated.lock"], entries.map(&:filename)
       assert_equal ["", "", ""], entries.map { |e| extract(e, out) }
-      assert_empty anomalies
+      assert_empty entries.anomalies
     end
 
     test "reads empty entries and an empty archive" do
@@ -554,7 +551,7 @@ class FileReaderValidationTest < TestCase
 
       empty = StringIO.new
       ZipKit::Streamer.open(empty) { |zip| }
-      assert_equal [], ZipKit::FileReader.read_zip_structure(io: empty)
+      assert_empty ZipKit::FileReader.read_zip_structure(io: empty)
     end
 
     test "extracts an entry marked as deflated which has no data at all" do

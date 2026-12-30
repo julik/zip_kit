@@ -7,13 +7,12 @@
 #
 # Some anomalies can harm the code which reads the archive or extracts the files. Those are governed by an option
 # of {ZipKit::FileReader::Validation}, and the `FileReader` raises {ZipKit::FileReader::SuspiciousArchive} when it finds one. The
-# others do not affect us and never raise. Everything which does not raise goes to the `anomalies:` you
-# provide - that includes the harmful ones, if you turn off the option which governs them:
+# others do not affect us and never raise. Everything which does not raise is available from
+# {ZipKit::FileReader::Archive#anomalies} - that includes the harmful ones, if you turn off the option which governs them:
 #
-#     anomalies = []
-#     entries = FileReader.read_zip_structure(io: f, anomalies: anomalies)
-#     anomalies.each { |anomaly| logger.info { anomaly.message } }
-#     anomalies.grep(FileReader::Anomaly::LocalHeaderMismatch).map(&:entry)
+#     archive = FileReader.read_zip_structure(io: f)
+#     archive.anomalies.each { |anomaly| logger.info { anomaly.message } }
+#     archive.anomalies.grep(FileReader::Anomaly::LocalHeaderMismatch).map(&:entry)
 #
 # To add an anomaly, create a subclass and add it to the list for the stage of reading where everything
 # it needs is available (see {ZipKit::FileReader::AnomalyDetector}).

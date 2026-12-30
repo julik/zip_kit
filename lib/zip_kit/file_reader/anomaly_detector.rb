@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Looks for anomalies, and decides what to do with the ones it finds: raise, report, or nothing
+# Looks for anomalies, and decides what to do with the ones it finds: raise, or keep them
 class ZipKit::FileReader::AnomalyDetector
   Anomaly = ZipKit::FileReader::Anomaly
   private_constant :Anomaly
@@ -71,13 +71,15 @@ class ZipKit::FileReader::AnomalyDetector
 
   private_constant :MAX_REPORTED_PER_KIND
 
+  # @return [Array<ZipKit::FileReader::Anomaly>] the ones we did not raise for
+  attr_reader :anomalies
+
   # @param validation[ZipKit::FileReader::Validation] tells which anomalies raise
-  # @param destination[#<<, nil] where to send the ones which do not
   # @param only_report[Array<Class>] the ones which do not raise regardless of the validation
-  def initialize(validation, destination = nil, only_report: [])
+  def initialize(validation, only_report: [])
     @only_report = only_report
     @validation = validation
-    @destination = destination
+    @anomalies = []
     @reported = Hash.new { |h, anomaly_class| h[anomaly_class] = [] }
   end
 
@@ -96,15 +98,11 @@ class ZipKit::FileReader::AnomalyDetector
     end
   end
 
-  # Tells whether it makes sense to look for the anomaly
-  #
-  # @param anomaly_class[Class]
-  # @return [Boolean]
-  def wants?(anomaly_class)
-    raises?(anomaly_class) || (!@destination.nil? && @reported[anomaly_class].length < MAX_REPORTED_PER_KIND)
-  end
-
   private
+
+  def wants?(anomaly_class)
+    raises?(anomaly_class) || @reported[anomaly_class].length < MAX_REPORTED_PER_KIND
+  end
 
   def raises?(anomaly_class)
     !anomaly_class.option.nil? && !@only_report.include?(anomaly_class) && @validation.enabled?(anomaly_class.option)
@@ -114,6 +112,6 @@ class ZipKit::FileReader::AnomalyDetector
     # We look for overlaps twice, and the second time we are going to find the same ones
     return if anomaly.entry && @reported[anomaly.class].any? { |reported| reported.entry.equal?(anomaly.entry) }
     @reported[anomaly.class] << anomaly
-    @destination << anomaly
+    @anomalies << anomaly
   end
 end

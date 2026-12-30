@@ -42,13 +42,13 @@ class FileReaderRollbackTest < TestCase
 
   def assert_reads_without_anomalies(expected, io)
     [true, false].each do |read_local_headers|
-      entries = ZipKit::FileReader.read_zip_structure(io: io, read_local_headers: read_local_headers, anomalies: (anomalies = []))
-      assert_equal [], anomalies.map(&:message)
-      assert_equal expected.keys, entries.map(&:filename)
+      archive = ZipKit::FileReader.read_zip_structure(io: io, read_local_headers: read_local_headers)
+      assert_equal [], archive.anomalies.map(&:message)
+      assert_equal expected.keys, archive.map(&:filename)
     end
     entries = ZipKit::FileReader.read_zip_structure(io: io)
     assert_equal expected, contents_of(entries, io)
-    entries.each { |entry| entry.extractor_from(io, anomalies: (anomalies = [])).extract && assert_empty(anomalies) }
+    entries.each { |entry| assert_empty entry.extractor_from(io).tap(&:extract).anomalies }
   end
 
   test "reads an archive with several rollbacks via the central directory, without any anomalies" do
@@ -93,8 +93,8 @@ class FileReaderRollbackTest < TestCase
   context "when reading straight ahead" do
     def recover(io, **options)
       io.rewind
-      entries = ZipKit::FileReader.read_zip_straight_ahead(io: io, anomalies: (anomalies = []), **options)
-      [entries.map(&:filename), anomalies]
+      archive = ZipKit::FileReader.read_zip_straight_ahead(io: io, **options)
+      [archive.map(&:filename), archive.anomalies]
     end
 
     test "does not report anything without a rollback" do

@@ -3,8 +3,8 @@
 # Finds out where the symlinks in an archive lead, and raises if one leads anywhere but to a file or directory
 # which is in the same archive:
 #
-#     entries = FileReader.read_zip_structure(io: f)
-#     symlinks = FileReader::SymlinkResolver.new(entries: entries, io: f)
+#     archive = FileReader.read_zip_structure(io: f)
+#     symlinks = FileReader::SymlinkResolver.new(entries: archive, io: f)
 #     entries.select(&:symlink?).each do |entry|
 #       symlinks.realpath(entry) #=> "Versions/A/Resources"
 #     end
@@ -24,7 +24,7 @@ class ZipKit::FileReader::SymlinkResolver
 
   private_constant :MAX_PATH_SIZE, :MAX_LINKS_TO_FOLLOW, :Resolved
 
-  # @param entries[Array<ZipKit::FileReader::ZipEntry>] all the entries of the archive. Their local headers must have been read
+  # @param entries[Enumerable<ZipKit::FileReader::ZipEntry>] all the entries of the archive. Their local headers must have been read
   # @param io[#seek, #read] the IO the entries have been read from
   def initialize(entries:, io:)
     @io = io
