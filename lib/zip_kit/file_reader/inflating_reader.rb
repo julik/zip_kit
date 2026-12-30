@@ -32,13 +32,17 @@ class ZipKit::FileReader::InflatingReader
 
     # Inflate in chunks, so that we can stop before inflating much past the declared size
     inflated = "".b
-    @zlib_inflater.inflate(compressed_chunk) do |chunk|
+    append = ->(chunk) do
       @already_inflated += chunk.bytesize
       if @already_inflated > @uncompressed_data_size
         raise ZipKit::FileReader::InvalidStructure, "The entry inflates to more than its declared uncompressed size of #{@uncompressed_data_size} bytes"
       end
       inflated << chunk
     end
+    @zlib_inflater.inflate(compressed_chunk, &append)
+    # zlib can still have output pending when it runs out of input. But once it is done `finish`
+    # would output whatever comes after the deflated data
+    @zlib_inflater.finish(&append) if @already_read == @compressed_data_size && !eof?
     inflated
   end
 

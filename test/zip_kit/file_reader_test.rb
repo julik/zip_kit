@@ -274,6 +274,56 @@ class FileReaderTest < TestCase
       assert_equal tolstoy[-10..], readback[-10..]
     end
 
+    # Of these only some leave output pending in zlib once it has all of its input, which ones differs per zlib version
+    test "extracts highly compressible entries in full" do
+      sizes = [1, 16_384, 16_385, 16_500, 32_900, 65_800, 524_494] | (16_400..16_700).step(20).to_a
+      zipfile = StringIO.new
+      ZipKit::Streamer.open(zipfile) do |zip|
+        sizes.each { |size| zip.write_deflated_file("#{size}.bin") { |sink| sink << ("\0" * size) } }
+      end
+
+      entries = ZipKit::FileReader.read_zip_structure(io: zipfile)
+      [nil, 7, 16 * 1024].each do |n_bytes|
+        extracted_sizes = entries.map do |entry|
+          reader = entry.extractor_from(zipfile)
+          extracted_bytes = 0
+          while (chunk = reader.extract(n_bytes))
+            extracted_bytes += chunk.bytesize
+          end
+          assert_predicate reader, :eof?
+          extracted_bytes
+        end
+        assert_equal sizes, extracted_sizes
+      end
+    end
+
+    test "leaves out what comes after the end of the deflated data" do
+      contents = "hello " * 3000
+      compressed = Zlib::Deflate.new(Zlib::DEFAULT_COMPRESSION, -Zlib::MAX_WBITS).deflate(contents, Zlib::FINISH) + "junk"
+      zipfile = StringIO.new
+      ZipKit::Streamer.open(zipfile) do |zip|
+        zip.add_deflated_entry(filename: "a.txt", compressed_size: compressed.bytesize, uncompressed_size: contents.bytesize, crc32: Zlib.crc32(contents))
+        zip << compressed
+      end
+
+      reader = ZipKit::FileReader.read_zip_structure(io: zipfile).first.extractor_from(zipfile)
+      assert_equal contents, reader.extract
+      assert_predicate reader, :eof?
+    end
+
+    test "raises if the deflated data is cut short" do
+      contents = Random.new(1).bytes(1024)
+      compressed = Zlib::Deflate.new(Zlib::DEFAULT_COMPRESSION, -Zlib::MAX_WBITS).deflate(contents, Zlib::FINISH).byteslice(0, 512)
+      zipfile = StringIO.new
+      ZipKit::Streamer.open(zipfile) do |zip|
+        zip.add_deflated_entry(filename: "cut.bin", compressed_size: compressed.bytesize, uncompressed_size: contents.bytesize, crc32: Zlib.crc32(contents))
+        zip << compressed
+      end
+
+      reader = ZipKit::FileReader.read_zip_structure(io: zipfile).first.extractor_from(zipfile)
+      assert_raises(Zlib::BufError) { reader.extract }
+    end
+
     test "performs local file header reads by default" do
       zipfile = StringIO.new
       tolstoy = File.read(__dir__ + "/war-and-peace.txt")
