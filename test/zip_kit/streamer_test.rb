@@ -483,7 +483,7 @@ class StreamerTest < TestCase
     ], seen_filenames
   end
 
-  def filenames_after_adding(*filenames, **options)
+  def filenames_after_adding(*filenames, validate: :raise, **options)
     out = StringIO.new
     ZipKit::Streamer.open(out, **options) do |zip|
       filenames.each do |filename|
@@ -491,7 +491,7 @@ class StreamerTest < TestCase
         zip.write_stored_file(filename) { |sink| sink << "a" }
       end
     end
-    ZipKit::FileReader.read_zip_structure(io: out).map { |entry| entry.filename.dup.force_encoding(Encoding::UTF_8) }
+    ZipKit::FileReader.read_zip_structure(io: out, validate: validate).map { |entry| entry.filename.dup.force_encoding(Encoding::UTF_8) }
   end
 
   test "renames files which would overwrite each other on a case-insensitive filesystem" do
@@ -509,12 +509,12 @@ class StreamerTest < TestCase
   end
 
   test "keeps filenames which only differ by case if automatic deduping is off" do
-    assert_equal ["README", "readme"], filenames_after_adding("README", "readme")
+    assert_equal ["README", "readme"], filenames_after_adding("README", "readme", validate: :record)
   end
 
   test "does not guess at the case of filenames which are not UTF-8" do
     filenames = ["\xC9.txt".b, "\xE9.txt".b, "\xE9.txt".b]
-    renamed = filenames_after_adding(*filenames, auto_rename_duplicate_filenames: true)
+    renamed = filenames_after_adding(*filenames, validate: :record, auto_rename_duplicate_filenames: true)
     assert_equal ["\xC9.txt".b, "\xE9.txt".b, "\xE9 (1).txt".b], renamed.map(&:b)
   end
 
