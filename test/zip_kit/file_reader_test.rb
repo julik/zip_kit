@@ -266,6 +266,12 @@ class FileReaderTest < TestCase
     end
   end
 
+  test "has a common superclass for its errors" do
+    errors = ZipKit::FileReader.constants.map { |name| ZipKit::FileReader.const_get(name) }.select { |const| const.is_a?(Class) && const < StandardError }
+    assert_operator errors.length, :>=, 7
+    assert_equal [], errors.reject { |error_class| error_class <= ZipKit::FileReader::Error }
+  end
+
   context "with an end-to-end ZIP file to read" do
     test "reads and uncompresses the file written deflated with data descriptors" do
       zipfile = StringIO.new

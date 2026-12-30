@@ -41,6 +41,7 @@ class ZipKit::FileReader::AnomalyDetector
     Anomaly::ConflictingPaths,
     Anomaly::CasefoldConflict,
     Anomaly::Symlink,
+    Anomaly::UnsupportedEntry,
     Anomaly::EntryTypeMismatch,
     Anomaly::DirectoryWithContents,
     Anomaly::UnicodePathMismatch,

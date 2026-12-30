@@ -511,6 +511,12 @@ class FileReaderAnomaliesTest < TestCase
     end
   end
 
+  test "UnsupportedEntry detects what can't be extracted" do
+    assert_detects_in Anomaly::UnsupportedEntry, entry("a.txt", gp_flags: 1), message: /"a.txt" can't be extracted: The entry is encrypted/
+    assert_detects_in Anomaly::UnsupportedEntry, entry("a.txt", storage_mode: 14), message: /storage mode for reading - 14/
+    refute_detects_in Anomaly::UnsupportedEntry, entry(storage_mode: 0), entry(storage_mode: 8)
+  end
+
   context "CasefoldConflict" do
     def conflicts(*filenames)
       Anomaly::CasefoldConflict.detect_all(entries: filenames.map { |filename| entry(filename) }).map { |anomaly| anomaly.entry.filename.dup.force_encoding("UTF-8") }

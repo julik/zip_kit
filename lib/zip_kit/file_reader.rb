@@ -90,8 +90,10 @@ class ZipKit::FileReader
   require_relative "file_reader/inflating_reader"
   require_relative "file_reader/symlink_resolver"
 
-  ReadError = Class.new(StandardError)
-  UnsupportedFeature = Class.new(StandardError)
+  # Everything the reader raises because of what is in the archive is a subclass of this
+  Error = Class.new(StandardError)
+  ReadError = Class.new(Error)
+  UnsupportedFeature = Class.new(Error)
   InvalidStructure = Class.new(ReadError)
 
   # Raised when an archive looks like it has been crafted to attack whoever reads it. The message
@@ -125,12 +127,12 @@ class ZipKit::FileReader
   class UnsafeSymlink < SuspiciousArchive
   end
 
-  LocalHeaderPending = Class.new(StandardError) do
+  LocalHeaderPending = Class.new(Error) do
     def message
       "The compressed data offset is not available (local header has not been read)"
     end
   end
-  MissingEOCD = Class.new(StandardError) do
+  MissingEOCD = Class.new(Error) do
     def message
       "Could not find the EOCD signature in the buffer - maybe a malformed ZIP file"
     end
@@ -225,17 +227,22 @@ class ZipKit::FileReader
     #
     # @return [StoredReader,InflatingReader] the reader for the data
     def extractor_from(from_io)
-      raise UnsupportedFeature, "The entry is encrypted" if encrypted?
+      raise UnsupportedFeature, unsupported_feature if unsupported_feature
 
       from_io.seek(compressed_data_offset, IO::SEEK_SET)
-      case storage_mode
-      when 8
-        InflatingReader.new(from_io, self, AnomalyDetector.new(sanity_check))
-      when 0
-        StoredReader.new(from_io, self, AnomalyDetector.new(sanity_check))
-      else
-        raise UnsupportedFeature, "Unsupported storage mode for reading - %<storage_mode>d" %
-          {storage_mode: storage_mode}
+      reader_class = (storage_mode == 8) ? InflatingReader : StoredReader
+      reader_class.new(from_io, self, AnomalyDetector.new(sanity_check))
+    end
+
+    # Tells why we can't extract the entry. This is known without reading the local headers. To refuse archives which have
+    # such entries use `SanityCheck.default.raise_on(:unsupported_entry)`
+    #
+    # @return [String, nil] nil if we can extract it
+    def unsupported_feature
+      if encrypted?
+        "The entry is encrypted"
+      elsif storage_mode != 0 && storage_mode != 8
+        "Unsupported storage mode for reading - #{storage_mode}"
       end
     end
 

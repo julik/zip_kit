@@ -107,6 +107,23 @@ class FileReaderSanityCheckTest < TestCase
     end
   end
 
+  test "can refuse entries we can't extract before reading any local headers" do
+    out = StringIO.new("".b)
+    writer = ZipKit::ZipWriter.new
+    writer.write_central_directory_file_header(io: out, local_file_header_location: 0, filename: "a.txt", compressed_size: 0,
+      uncompressed_size: 0, crc32: 0, gp_flags: 1, mtime: Time.at(0), storage_mode: 0)
+    out.string.prepend("\0" * 30)
+    writer.write_end_of_central_directory(io: out.tap { |io| io.seek(0, IO::SEEK_END) }, start_of_central_directory_location: 30,
+      central_directory_size: out.size - 30, num_files_in_archive: 1)
+
+    archive = ZipKit::FileReader.read_zip_structure(io: out, read_local_headers: false)
+    assert_equal [:unsupported_entry], archive.anomalies.map(&:kind)
+    error = assert_raises(ZipKit::FileReader::SuspiciousArchive) do
+      ZipKit::FileReader.read_zip_structure(io: out, read_local_headers: false, validate: SanityCheck.default.raise_on(:unsupported_entry))
+    end
+    assert_equal :unsupported_entry, error.kind
+  end
+
   test "has a documented name for every anomaly" do
     documentation = File.read(File.expand_path("../../lib/zip_kit/file_reader/sanity_check.rb", __dir__))
     (Anomaly.constants.map { |name| Anomaly.const_get(name) }.grep(Class) - [Anomaly::UnsafeSymlink]).each do |anomaly_class|

@@ -58,6 +58,8 @@
 #   `:unportable_filename`, `:excess_compressed_data`, `:incomplete_recovery`
 # * `:symlink` - an entry is a symlink. Zipped macOS applications have these. If you do not expect any, refuse them
 #   with `SanityCheck.default.raise_on(:symlink)`
+# * `:unsupported_entry` - an entry is encrypted, or uses a compression method we do not know. `extractor_from` raises
+#    {ZipKit::FileReader::UnsupportedFeature} for it. Use `raise_on` to find out before you extract the others
 class ZipKit::FileReader::SanityCheck
   Anomaly = ZipKit::FileReader::Anomaly
 
