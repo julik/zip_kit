@@ -284,7 +284,7 @@ UPLOADS = ZipKit::FileReader::SanityCheck.default
   .raise_on(:too_many_entries, limit: 10_000)
   .raise_on(:excessive_uncompressed_size, limit: 5 * 1024**3) # there is no limit by default
   .record(:unknown_filename_encoding)
-  .ignore(:similar_filenames)
+  .ignore(:casefold_conflict) # we unpack on Linux
 
 ZipKit::FileReader.read_zip_structure(io: file, validate: UPLOADS)
 ```

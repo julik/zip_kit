@@ -9,7 +9,7 @@ class FileReaderSanityCheckTest < TestCase
   end
 
   test "has three stock ones, which have a symbol each" do
-    kinds = [:path_traversal, :similar_filenames]
+    kinds = [:path_traversal, :unportable_filename]
     {
       raise: [SanityCheck.default, [:raise, :record]],
       record: [SanityCheck.record_all, [:record, :record]],
@@ -22,9 +22,9 @@ class FileReaderSanityCheckTest < TestCase
   end
 
   test "adjusts just the anomalies which get named" do
-    sanity_check = SanityCheck.default.raise_on(:local_header_mismatch).record(:path_traversal, :unsafe_filename).ignore(:similar_filenames)
-    assert_equal [:raise, :record, :record, :ignore], reactions_of(sanity_check, :local_header_mismatch, :path_traversal, :unsafe_filename, :similar_filenames)
-    assert_equal [:raise, :record], reactions_of(sanity_check, :write_through_symlink, :unportable_filename)
+    sanity_check = SanityCheck.default.raise_on(:local_header_mismatch).record(:path_traversal, :unsafe_filename).ignore(:unportable_filename)
+    assert_equal [:raise, :record, :record, :ignore], reactions_of(sanity_check, :local_header_mismatch, :path_traversal, :unsafe_filename, :unportable_filename)
+    assert_equal [:raise, :record], reactions_of(sanity_check, :write_through_symlink, :symlink)
 
     only_traversal = SanityCheck.very_dangerously_ignore_all.raise_on(:path_traversal)
     assert_equal [:raise, :ignore], reactions_of(only_traversal, :path_traversal, :too_many_entries)
@@ -66,12 +66,12 @@ class FileReaderSanityCheckTest < TestCase
 
   test "can make a harmless anomaly raise" do
     out = StringIO.new("".b)
-    ZipKit::Streamer.open(out) { |zip| ["Readme", "README"].each { |name| zip.write_stored_file(name) { |sink| } } }
+    ZipKit::Streamer.open(out) { |zip| ["Readme", "aux.txt"].each { |name| zip.write_stored_file(name) { |sink| } } }
     assert_equal 2, ZipKit::FileReader.read_zip_structure(io: out).length
     error = assert_raises(ZipKit::FileReader::SuspiciousArchive) do
-      ZipKit::FileReader.read_zip_structure(io: out, validate: SanityCheck.default.raise_on(:similar_filenames))
+      ZipKit::FileReader.read_zip_structure(io: out, validate: SanityCheck.default.raise_on(:unportable_filename))
     end
-    assert_equal :similar_filenames, error.kind
+    assert_equal :unportable_filename, error.kind
   end
 
   test "can accept backslashes without accepting anything worse" do
@@ -117,7 +117,7 @@ class FileReaderSanityCheckTest < TestCase
   end
 
   test "describes itself" do
-    assert_equal "#<ZipKit::FileReader::SanityCheck :raise, too_many_entries: raise limit=5, similar_filenames: ignore>",
-      SanityCheck.default.raise_on(:too_many_entries, limit: 5).ignore(:similar_filenames).inspect
+    assert_equal "#<ZipKit::FileReader::SanityCheck :raise, too_many_entries: raise limit=5, unportable_filename: ignore>",
+      SanityCheck.default.raise_on(:too_many_entries, limit: 5).ignore(:unportable_filename).inspect
   end
 end

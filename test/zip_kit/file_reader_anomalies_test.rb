@@ -511,11 +511,38 @@ class FileReaderAnomaliesTest < TestCase
     end
   end
 
-  context "SimilarFilenames" do
-    test "detects filenames which collide on some filesystems" do
-      entries = [entry("Readme.txt"), entry("README.TXT"), entry("\u00E9.txt"), entry("e\u0301.txt"), entry("other.txt")]
-      assert_equal entries.values_at(1, 3), Anomaly::SimilarFilenames.detect_all(entries: entries).map(&:entry)
-      refute_detects_in Anomaly::SimilarFilenames, entry("a"), entry("a"), entry("b"), entry("\x82"), entry("\x83")
+  context "CasefoldConflict" do
+    def conflicts(*filenames)
+      Anomaly::CasefoldConflict.detect_all(entries: filenames.map { |filename| entry(filename) }).map { |anomaly| anomaly.entry.filename.dup.force_encoding("UTF-8") }
+    end
+
+    test "detects filenames which only differ in case" do
+      assert_equal ["README.TXT", "readme.txt"], conflicts("Readme.txt", "other.txt", "README.TXT", "readme.txt")
+      assert_equal ["DOCS/A"], conflicts("docs/a", "DOCS/A")
+    end
+
+    test "detects a file where a directory needs to be" do
+      assert_equal ["bin"], conflicts("BIN/sh", "bin")
+      assert_equal ["Bin/"], conflicts("bin", "Bin/")
+      assert_equal ["\u00C9/a/b"], conflicts("e\u0301/A", "\u00C9/a/b")
+    end
+
+    # What APFS and HFS+ do with these has been tried out by creating the files
+    test "compares filenames the way the filesystems of macOS do" do
+      [
+        ["\u00E9", "e\u0301"], ["\u00C9", "e\u0301"], ["\u1FE7", "\u03A5\u0308\u0342"], ["\uAC00", "\u1100\u1161"], # composition
+        ["stra\u00DFe", "STRASSE"], ["\uFB01", "FI"], ["\u212A", "k"], ["\u03C2", "\u03A3"], ["\u0130", "i\u0307"], # APFS only
+        ["a\u200Db", "ab"], ["\uFEFFa", "A"], [".g\u200Cit/config", ".git/config"] # HFS+ only
+      ].each { |first, second| assert_equal [second], conflicts(first, second), [first, second].map(&:dump).inspect }
+
+      # Compatibility characters, a dotless i and a zero-width space are not the same as what they look like
+      assert_equal [], conflicts("\uFF21", "a", "\u0131", "i", "\u2460", "1", "b\u200Bc", "bc")
+    end
+
+    test "leaves directories, and what conflicts everywhere, alone" do
+      assert_equal [], conflicts("Docs/", "docs/", "Docs/a", "docs/b", "DOCS/c/d")
+      assert_equal [], conflicts("a", "a", "b", "b/c", "\x82", "\x83")
+      assert_equal ["A"], conflicts("a", "a", "A")
     end
   end
 

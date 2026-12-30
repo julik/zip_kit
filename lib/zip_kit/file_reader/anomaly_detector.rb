@@ -39,13 +39,13 @@ class ZipKit::FileReader::AnomalyDetector
     Anomaly::UnknownFilenameEncoding,
     Anomaly::WriteThroughSymlink,
     Anomaly::ConflictingPaths,
+    Anomaly::CasefoldConflict,
     Anomaly::Symlink,
     Anomaly::EntryTypeMismatch,
     Anomaly::DirectoryWithContents,
     Anomaly::UnicodePathMismatch,
     Anomaly::InvisibleCharacters,
-    Anomaly::UnportableFilename,
-    Anomaly::SimilarFilenames
+    Anomaly::UnportableFilename
   ].freeze
 
   # When reading straight ahead. We have found these entries by going from one to the next, so they can't overlap

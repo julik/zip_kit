@@ -13,31 +13,16 @@ class ZipKit::FileReader::Anomaly::ConflictingPaths < ZipKit::FileReader::Anomal
   class << self
     def detect(entries:, **)
       paths = entries.map { |entry| Paths.sortable(entry.filename) }
-      same_path_i = file_i = nil
-      (0...entries.length).sort_by { |i| [paths[i], i] }.each do |i|
-        if same_path_i && paths[i] == paths[same_path_i]
-          first, second = entries.values_at(same_path_i, i)
-          yield new(describe_same_path(first, second), entry: second) unless named_as_directory?(first) && named_as_directory?(second)
-        else
-          same_path_i = i
-        end
-
-        if file_i && Paths.inside?(paths[i], paths[file_i])
-          yield new(describe_file_as_directory(entries[file_i], entries[i]), entry: entries[[file_i, i].max])
-        elsif !named_as_directory?(entries[i])
-          file_i = i
-        end
+      Paths.each_conflict(entries, paths) do |first, second, second_is_inside, later|
+        message = second_is_inside ? describe_file_as_directory(first, second) : describe_same_path(first, second)
+        yield new(message, entry: later)
       end
     end
 
     private
 
-    def named_as_directory?(entry)
-      entry.filename.b.end_with?("/", "\\")
-    end
-
     def describe_same_path(first, second)
-      if named_as_directory?(first) || named_as_directory?(second)
+      if Paths.named_as_directory?(first) || Paths.named_as_directory?(second)
         "The entries #{quote(first.filename)} and #{quote(second.filename)} have the same path, but one is a file and " \
           "the other is a directory. What gets unpacked depends on the program, and one of them may replace the other after it has been checked."
       else

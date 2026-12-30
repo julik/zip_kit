@@ -46,6 +46,9 @@ module EvilPathZips
     "same_file_twice" => [:conflicting_paths, [{filename: "a.txt", body: "harmless"}, {filename: "b.txt"}, {filename: "a.txt", body: "evil"}]],
     "file_as_directory" => [:conflicting_paths, [{filename: "a"}, {filename: "a-b"}, {filename: "a/b/evil.txt"}]],
     "file_and_directory" => [:conflicting_paths, [{filename: "a/", mode: 0o040755}, {filename: "a"}]],
+    "casefold_same_file" => [:casefold_conflict, [{filename: "README.txt", body: "harmless"}, {filename: "Readme.txt"}]],
+    "casefold_file_as_directory" => [:casefold_conflict, [{filename: "bin"}, {filename: "BIN/evil.txt"}]],
+    "casefold_composition" => [:casefold_conflict, [{filename: "\u00E9.txt", gp_flags: UTF8, body: "harmless"}, {filename: "e\u0301.txt", gp_flags: UTF8}]],
     "symlink_write_through" => [:write_through_symlink, [{filename: "link", mode: 0o120777, body: "/tmp"}, {filename: "link/evil.txt"}]],
     "symlink_write_through_different_case" => [:write_through_symlink, [{filename: "link", mode: 0o120777, body: "/tmp"}, {filename: "LINK/evil.txt"}]]
   }.freeze

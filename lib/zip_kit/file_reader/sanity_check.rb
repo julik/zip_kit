@@ -7,7 +7,7 @@
 #       .raise_on(:too_many_entries, limit: 10_000)
 #       .raise_on(:excessive_uncompressed_size, limit: 5 * 1024**3)
 #       .record(:unknown_filename_encoding)
-#       .ignore(:similar_filenames, :unportable_filename)
+#       .ignore(:casefold_conflict, :unportable_filename)
 #
 #     FileReader.read_zip_structure(io: f, validate: UPLOADS)
 #
@@ -48,12 +48,14 @@
 #    archives made on macOS do not have the flag. Record this to accept archives which use legacy encodings
 # * `:conflicting_paths` - two entries unpack to the same path, or need a file to be a directory. Gets recorded when reading straight
 #    ahead, since that also finds the entries which have been left out of the central directory
+# * `:casefold_conflict` - same, but only on macOS and Windows: `Readme` and `README`, or `é` as one character and as `e` with an
+#    accent. Archives made on Linux can have these for honest reasons, so ignore it if you do not unpack to such a filesystem
 #
 # ## Anomalies which get recorded by default, since they do not harm us
 #
 # * `:multiple_eocd_records`, `:zip64_eocd_mismatch`, `:excess_central_directory_entries`, `:local_header_mismatch`,
 #   `:unicode_path_mismatch`, `:entry_type_mismatch`, `:directory_with_contents`, `:invisible_characters`,
-#   `:similar_filenames`, `:unportable_filename`, `:excess_compressed_data`, `:incomplete_recovery`
+#   `:unportable_filename`, `:excess_compressed_data`, `:incomplete_recovery`
 # * `:symlink` - an entry is a symlink. Zipped macOS applications have these. If you do not expect any, refuse them
 #   with `SanityCheck.default.raise_on(:symlink)`
 class ZipKit::FileReader::SanityCheck

@@ -10,9 +10,9 @@ class FileReaderArchiveTest < TestCase
   end
 
   test "has both the entries and the anomalies" do
-    archive = archive_of("Readme", "README")
-    assert_equal ["Readme", "README"], archive.entries.map(&:filename)
-    assert_equal [ZipKit::FileReader::Anomaly::SimilarFilenames], archive.anomalies.map(&:class)
+    archive = archive_of("Readme", "aux.txt")
+    assert_equal ["Readme", "aux.txt"], archive.entries.map(&:filename)
+    assert_equal [ZipKit::FileReader::Anomaly::UnportableFilename], archive.anomalies.map(&:class)
     assert_same archive.entries.last, archive.anomalies.first.entry
   end
 
