@@ -23,7 +23,7 @@ class ZipKit::FileReader::Anomaly::PathTraversal < ZipKit::FileReader::Anomaly
     "\uFF0F" => "/", "\u2044" => "/", "\u2215" => "/", "\u29F8" => "/",
     "\uFE68" => "\\", "\uFF3C" => "\\", "\u2216" => "\\", "\u29F5" => "\\"
   }.freeze
-  LOOKALIKE = Regexp.union(LOOKALIKES.keys)
+  LOOKALIKE = Regexp.union(LOOKALIKES.keys).freeze # only literals are frozen already, and Ractors need it
 
   private_constant :LOOKALIKES, :LOOKALIKE, :DRIVE_LETTER, :HOME_DIRECTORY, :PARENT_COMPONENT, :OUTSIDE_PATH, :PERCENT_ENCODED_SEPARATORS
 
