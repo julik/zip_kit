@@ -502,7 +502,9 @@ class StreamerTest < TestCase
       ["BIN/sh", "bin"] => ["BIN/sh", "bin (1)"],
       ["Docs/", "docs/"] => ["Docs/", "docs/"],
       ["\u00C9.txt", "e\u0301.txt"] => ["\u00C9.txt", "e\u0301 (1).txt"],
-      ["Stra\u00DFe", "STRASSE"] => ["Stra\u00DFe", "STRASSE (1)"]
+      ["Stra\u00DFe", "STRASSE"] => ["Stra\u00DFe", "STRASSE (1)"],
+      ["\uF900.txt", "\u8C48.txt"] => ["\uF900.txt", "\u8C48 (1).txt"],
+      ["a\u0323\u0301", "a\u0301\u0323"] => ["a\u0323\u0301", "a\u0301\u0323 (1)"]
     }.each do |filenames, expected|
       assert_equal expected, filenames_after_adding(*filenames, auto_rename_duplicate_filenames: true)
     end
