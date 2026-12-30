@@ -175,9 +175,7 @@ class ZipKit::PathSet
     utf8_path = path.dup.force_encoding(Encoding::UTF_8)
     # There is no telling what the letters are if it is not UTF-8
     return path.b unless utf8_path.valid_encoding?
-    # Turns "e" with an accent into "é". `unicode_normalize` covers a few more characters, but it
-    # does not work in Ractors, see https://bugs.ruby-lang.org/issues/22293
-    utf8_path.encode(Encoding::UTF_8, Encoding::UTF8_MAC).downcase(:fold)
+    ZipKit::NFD.call(utf8_path).downcase(:fold)
   end
 
   def non_empty_path_components(path)
