@@ -8,19 +8,38 @@ require "stringio"
 # ## REALLY CRAZY IMPORTANT STUFF: SECURITY IMPLICATIONS
 #
 # Please **BEWARE** - using this is a security risk if you are reading files that have been
-# supplied by users. This implementation has _not_ been formally verified for correctness. As
-# ZIP files contain relative offsets in lots of places it might be possible for a maliciously
-# crafted ZIP file to put the decode procedure in an endless loop, make it attempt huge reads
-# from the input file and so on. Additionally, the reader module for deflated data has
-# no support for ZIP bomb protection. So either limit the `FileReader` usage to the files you
-# trust, or triple-check all the inputs upfront. Patches to make this reader more secure
-# are welcome of course.
+# supplied by users. This implementation has _not_ been formally verified for correctness.
+#
+# By default the reader refuses archives which look like they have been crafted to attack you: ZIP bombs,
+# overlapping entries, spoofed sizes, paths which lead outside of the directory you unpack to and
+# so forth. It raises {SuspiciousArchive} when it finds one, and the message explains what the suspected
+# attack is. See {SanityCheck} for the list of what we look for, and for how to turn it off or adjust it
+# with the `validate:` option.
+#
+# Some archives are odd, but not in a way which affects reading them with `FileReader`. For example, the local header
+# of an entry can have a different filename than the central directory. That does not raise, but if you want to
+# know - for example because another program is going to open the same archive - see {Archive#anomalies}.
+#
+# There are still things you need to take care of:
+#
+# * Set the limit of `:excessive_uncompressed_size`, there is none by default. A large archive can
+#   contain a lot of data without there being anything suspicious about it.
+# * An archive can contain other archives. The reader does not open those, but if you do - every one of
+#   them needs to be validated, and you need to limit how deep you go. Some archives contain themselves.
+# * With `read_local_headers: false` overlaps only get detected based on the least amount of space the entries take.
+# * An archive can contain symlinks and devices, and files which want to be setuid. The reader does not refuse those,
+#   and they are harmless if you extract them as if they were files. But if you want to recreate them, look at the entry
+#   first - see {ZipEntry#symlink?}, {ZipEntry#special_file?} and {ZipEntry#special_permissions?} - and use
+#   {SymlinkResolver} to make sure that a symlink does not lead outside of the archive. If you do not expect any symlinks,
+#   refuse them with `SanityCheck.default.raise_on(:symlink)`.
 #
 # ## Usage
 #
 #     File.open('zipfile.zip', 'rb') do |f|
-#       entries = ZipKit::FileReader.read_zip_structure(io: f)
-#       entries.each do |e|
+#       archive = ZipKit::FileReader.read_zip_structure(io: f)
+#       archive.each do |e|
+#         next unless e.file? # Skip directories, symlinks and devices
+#         FileUtils.mkdir_p(File.dirname(e.filename))
 #         File.open(e.filename, 'wb') do |extracted_file|
 #           ex = e.extractor_from(f)
 #           extracted_file << ex.extract(1024 * 1024) until ex.eof?
@@ -38,8 +57,8 @@ require "stringio"
 #
 # * Archives split over multiple disks/files
 # * Any ZIP encryption
-# * EFS language flag and InfoZIP filename extra field
-# * CRC32 checksums are _not_ verified
+# * Conversion of filenames. You get the bytes which are in the archive, in binary encoding. By default those are
+#   guaranteed to be valid UTF-8, and the InfoZIP filename extra field only gets compared with them
 #
 # ## Mode of operation
 #
@@ -63,29 +82,81 @@ require "stringio"
 # it involves a much larger number of reads (1 read from the IO per entry in the ZIP).
 
 class ZipKit::FileReader
+  require_relative "file_reader/archive"
+  require_relative "file_reader/anomaly"
+  require_relative "file_reader/sanity_check"
+  require_relative "file_reader/anomaly_detector"
   require_relative "file_reader/stored_reader"
   require_relative "file_reader/inflating_reader"
+  require_relative "file_reader/symlink_resolver"
 
-  ReadError = Class.new(StandardError)
-  UnsupportedFeature = Class.new(StandardError)
+  # Everything the reader raises because of what is in the archive is a subclass of this
+  Error = Class.new(StandardError)
+  ReadError = Class.new(Error)
+  UnsupportedFeature = Class.new(Error)
   InvalidStructure = Class.new(ReadError)
-  LocalHeaderPending = Class.new(StandardError) do
+
+  # Raised when an archive looks like it has been crafted to attack whoever reads it. The message
+  # explains the suspected mechanism, and how to read the archive regardless.
+  class SuspiciousArchive < InvalidStructure
+    # @return [Anomaly] what we have found
+    attr_reader :anomaly
+
+    # @param anomaly[Anomaly] what is wrong with the archive
+    def initialize(anomaly)
+      @anomaly = anomaly
+      message = anomaly.message
+      if SanityCheck.adjustable?(anomaly.kind)
+        message += " If you trust this archive, read it anyway with `validate: ZipKit::FileReader::SanityCheck.default.record(#{anomaly.kind.inspect})`"
+      end
+      super(message)
+    end
+
+    # @return [Symbol] the name of the anomaly, see {SanityCheck}
+    def kind
+      anomaly.kind
+    end
+
+    # @return [ZipEntry, nil] the offending entry, if the problem is with a specific entry
+    def entry
+      anomaly.entry
+    end
+  end
+
+  # Raised by {SymlinkResolver} if a symlink does not lead to something inside of the archive
+  class UnsafeSymlink < SuspiciousArchive
+  end
+
+  LocalHeaderPending = Class.new(Error) do
     def message
       "The compressed data offset is not available (local header has not been read)"
     end
   end
-  MissingEOCD = Class.new(StandardError) do
+  MissingEOCD = Class.new(Error) do
     def message
       "Could not find the EOCD signature in the buffer - maybe a malformed ZIP file"
     end
   end
 
-  private_constant :StoredReader, :InflatingReader
+  private_constant :StoredReader, :InflatingReader, :AnomalyDetector
 
   # Represents a file within the ZIP archive being read. This is different from
   # the Entry object used in Streamer for ZIP writing, since during writing more
   # data can be kept in memory for immediate use.
   class ZipEntry
+    # 3 is Unix and 19 is macOS
+    UNIX_HOSTS = [3, 19].freeze
+
+    TYPE_MASK = 0o170000
+    TYPE_SYMLINK = 0o120000
+    TYPE_DIRECTORY = 0o040000
+    TYPE_FILE = 0o100000
+    # A named pipe, a character device, a block device and a socket
+    SPECIAL_TYPES = [0o010000, 0o020000, 0o060000, 0o140000].freeze
+    KNOWN_TYPES = [TYPE_SYMLINK, TYPE_DIRECTORY, TYPE_FILE, *SPECIAL_TYPES].freeze
+
+    private_constant :UNIX_HOSTS, :TYPE_MASK, :TYPE_SYMLINK, :TYPE_DIRECTORY, :TYPE_FILE, :SPECIAL_TYPES, :KNOWN_TYPES
+
     # @return [Integer] bit-packed version signature of the program that made the archive
     attr_accessor :made_by
 
@@ -132,23 +203,116 @@ class ZipKit::FileReader
     # @return [String] the file comment
     attr_accessor :comment
 
+    # @return [String, nil] the filename from the Info-ZIP Unicode path extra field, if there is one
+    attr_accessor :unicode_path
+
+    # @return [SanityCheck] what to check for when extracting the entry
+    attr_writer :sanity_check
+
     # Returns a reader for the actual compressed data of the entry.
     #
     #   reader = entry.extractor_from(source_file)
     #   outfile << reader.extract(512 * 1024) until reader.eof?
     #
+    # The reader raises {InvalidStructure} if the data is damaged or ends prematurely, and {SuspiciousArchive} if it does not inflate
+    # to the declared uncompressed size or does not match the CRC32 - unless the {SanityCheck} used for reading the archive says otherwise.
+    # A CRC32 mismatch, or too little data, can only be found out at the very end, once you already have most of the data - so do not
+    # use what you have extracted until the reader is at `eof?`. For an empty entry a CRC32 mismatch raises right away.
+    #
+    # The argument of `extract` is how many bytes of _compressed_ data to read, and those can inflate to a thousand times as much.
+    # So a single call returns about 16 MB at most (or about as many bytes as you have asked to read, if that is more), and the next
+    # one picks up from there. Without an argument `extract` returns everything that is left, however much that is.
+    #
+    # What is odd about the data but does not raise is available from the `anomalies` of the reader once it is at `eof?`
+    #
     # @return [StoredReader,InflatingReader] the reader for the data
     def extractor_from(from_io)
+      raise UnsupportedFeature, unsupported_feature if unsupported_feature
+
       from_io.seek(compressed_data_offset, IO::SEEK_SET)
-      case storage_mode
-      when 8
-        InflatingReader.new(from_io, compressed_size, uncompressed_size)
-      when 0
-        StoredReader.new(from_io, compressed_size)
-      else
-        raise UnsupportedFeature, "Unsupported storage mode for reading - %<storage_mode>d" %
-          {storage_mode: storage_mode}
+      reader_class = (storage_mode == 8) ? InflatingReader : StoredReader
+      reader_class.new(from_io, self, AnomalyDetector.new(sanity_check))
+    end
+
+    # Tells why we can't extract the entry. This is known without reading the local headers. To refuse archives which have
+    # such entries use `SanityCheck.default.raise_on(:unsupported_entry)`
+    #
+    # @return [String, nil] nil if we can extract it
+    def unsupported_feature
+      if encrypted?
+        "The entry is encrypted"
+      elsif storage_mode != 0 && storage_mode != 8
+        "Unsupported storage mode for reading - #{storage_mode}"
       end
+    end
+
+    # Tells whether the entry is a symbolic link. The contents of such an entry is the path the link points to.
+    #
+    # The information about the type of the entry is only available from the central directory, so for entries
+    # you get from `read_zip_straight_ahead` this is always `false`.
+    #
+    # @return [Boolean]
+    def symlink?
+      unix_type == TYPE_SYMLINK
+    end
+
+    # Tells whether the entry is a directory. We go by the trailing slash of the filename, since
+    # that is what the ZIP specification prescribes and it is always available
+    #
+    # @return [Boolean]
+    def directory?
+      !symlink? && !special_file? && filename.b.end_with?("/", "\\")
+    end
+
+    # Tells whether the attributes of the entry say that it is a directory while the filename says it is a file, or
+    # the other way around
+    #
+    # @return [Boolean]
+    def ambiguous_type?
+      unix_type == (directory? ? TYPE_FILE : TYPE_DIRECTORY)
+    end
+
+    # Tells whether the entry is a device, a named pipe or a socket
+    #
+    # @return [Boolean]
+    def special_file?
+      SPECIAL_TYPES.include?(unix_type)
+    end
+
+    # Tells whether the entry is a regular file - so not a directory, not a symlink, and not a special file
+    #
+    # @return [Boolean]
+    def file?
+      !directory? && !symlink? && !special_file?
+    end
+
+    # Returns the permissions of the entry, for use with `File.chmod`. This does not include the setuid, setgid
+    # and sticky bits, use {#special_permissions?} to find out if there are any.
+    #
+    # @return [Integer, nil] the permissions, or nil if the archive does not have them
+    def unix_permissions
+      unix_mode & 0o777 unless unix_mode.zero?
+    end
+
+    # Tells whether the entry has the setuid, setgid or sticky bit set. An executable with setuid or setgid runs
+    # with the privileges of its owner, no matter who starts it.
+    #
+    # @return [Boolean]
+    def special_permissions?
+      (unix_mode & 0o7000) != 0
+    end
+
+    # Reads where the symlink points to. This is what is in the archive verbatim and can be _anything_, including
+    # an absolute path. Use {SymlinkResolver} to find out where it leads, and whether it is safe to create.
+    #
+    # @param from_io[#seek, #read] the IO the entry has been read from
+    # @return [String] the target of the symlink, in binary encoding
+    def symlink_target_from(from_io)
+      raise ArgumentError, "The entry #{Anomaly.quote(filename)} is not a symlink" unless symlink?
+      reader = extractor_from(from_io)
+      target = "".b
+      target << reader.extract(1024) until reader.eof?
+      target
     end
 
     # @return [Integer] at what offset you should start reading
@@ -169,6 +333,12 @@ class ZipKit::FileReader
       (gp_flags & 0x0008) == 0x0008
     end
 
+    # Tells whether the entry is encrypted (this is defined
+    # by bit 0 in the GP flags). We can't extract those.
+    def encrypted?
+      (gp_flags & 0x0001) == 0x0001
+    end
+
     # Sets the offset at which the compressed data for this file starts in the ZIP.
     # By default, the value will be set by the Reader for you. If you use delayed
     # reading, you need to set it by using the `get_compressed_data_offset` on the Reader:
@@ -177,6 +347,25 @@ class ZipKit::FileReader
     #            local_file_header_offset: entry.local_header_offset)
     def compressed_data_offset=(offset)
       @compressed_data_offset = offset.to_i
+    end
+
+    private
+
+    # The upper half of the attributes is only defined to be the Unix mode for Unix-like hosts. But there are
+    # archivers which say they are on DOS and store it regardless (p7zip did), and there are programs which use it
+    # without looking at the host. So for the other hosts we believe the mode if it has a valid file type.
+    def unix_mode
+      mode = external_attrs.to_i >> 16
+      host = made_by.to_i >> 8
+      (UNIX_HOSTS.include?(host) || KNOWN_TYPES.include?(mode & TYPE_MASK)) ? mode : 0
+    end
+
+    def unix_type
+      unix_mode & TYPE_MASK
+    end
+
+    def sanity_check
+      @sanity_check ||= SanityCheck.default
     end
   end
 
@@ -190,15 +379,21 @@ class ZipKit::FileReader
   #   request for _each entry in the ZIP file_ to determine where the actual file data starts.
   #   This, for a ZIP archive of 1000 files, will incur 1000 extra HTTP requests - which you might
   #   not want to perform upfront, or - at least - not want to perform _at once_. When the option is
-  #   set to `false`, you will be getting instances of `LazyEntry` instead of `Entry`. Those objects
-  #   will raise an exception when you attempt to access their compressed data offset in the ZIP
+  #   set to `false`, the entries
+  #   will raise {LocalHeaderPending} when you attempt to access their compressed data offset in the ZIP
   #   (since the reads have not been performed yet). As a rule, this option can be left in it's
   #   default setting (`true`) unless you want to _only_ read the central directory, or you need
   #   to limit the number of HTTP requests.
-  # @return [Array<ZipEntry>] an array of entries within the ZIP being parsed
-  def read_zip_structure(io:, read_local_headers: true)
+  # @param validate[Symbol, SanityCheck] what to do about anomalies. `:raise` raises for the harmful ones and records the rest, `:record`
+  #   only records, and `:VERY_DANGEROUSLY_IGNORE` does not look for any. Use a {SanityCheck} to choose per anomaly, or to adjust the limits
+  # @raise [SuspiciousArchive] if one of the safety checks fails
+  # @return [Archive] the entries within the ZIP being parsed, and the anomalies
+  def read_zip_structure(io:, read_local_headers: true, validate: :raise)
+    sanity_check = SanityCheck.from(validate)
+    detector = AnomalyDetector.new(sanity_check)
+
     zip_file_size = io.size
-    eocd_offset = get_eocd_offset(io, zip_file_size)
+    eocd_offset = get_eocd_offset(io, zip_file_size, detector)
 
     zip64_end_of_cdir_location = get_zip64_eocd_location(io, eocd_offset)
     num_files, cdir_location, cdir_size =
@@ -218,12 +413,23 @@ class ZipKit::FileReader
       "Located the central directory start at %<location>d" %
         {location: cdir_location}
     end
+    detector.detect(AnomalyDetector::CENTRAL_DIRECTORY_LOCATION,
+      num_entries: num_files,
+      central_directory_space: cdir_end - cdir_location,
+      central_directory_size: [cdir_size, cdir_end - cdir_location].min,
+      standard_eocd_values: (num_files_and_central_directory_offset(io, eocd_offset) if zip64_end_of_cdir_location),
+      zip64_eocd_values: ([num_files, cdir_location, cdir_size] if zip64_end_of_cdir_location))
     seek(io, cdir_location)
 
     # Some archives misreport the central directory size (`zipinfo` says "reported length of central
     # directory is -1 bytes too long"), so allow for an error. But do not read all the way up to the
     # EOCD: an archive can have any amount of data stuffed between the central directory and the EOCD.
-    read_size = [cdir_size + MAX_CENTRAL_DIRECTORY_SIZE_ERROR, cdir_end - cdir_location].min
+    # The size it declares can be just as inflated, so do not read more than the entries could take either.
+    read_size = [
+      cdir_size + MAX_CENTRAL_DIRECTORY_SIZE_ERROR,
+      num_files * MAX_SIZE_OF_CDIR_ENTRY + MAX_CENTRAL_DIRECTORY_SIZE_ERROR,
+      cdir_end - cdir_location
+    ].min
     central_directory_str = read_n(io, read_size)
     central_directory_io = StringIO.new(central_directory_str)
     log do
@@ -240,9 +446,23 @@ class ZipKit::FileReader
       read_cdir_entry(central_directory_io)
     }
 
-    read_local_headers(entries, io) if read_local_headers
+    # If the size is right too, this is where the central directory should be. A size which is merely wrong
+    # leads to somewhere inside of the central directory we have just read, or to nothing in particular
+    end_of_entries = cdir_location + central_directory_io.tell
+    location_by_size = cdir_end - cdir_size
+    second_cdir_location = location_by_size if !detector.ignores?(Anomaly::PlantedCentralDirectory) && location_by_size >= end_of_entries && central_directory_at?(io, location_by_size, cdir_end)
 
-    entries
+    detector.detect(AnomalyDetector::CENTRAL_DIRECTORY,
+      num_entries: num_files,
+      central_directory_location: cdir_location,
+      second_central_directory_location: second_cdir_location,
+      following_signature: central_directory_io.read(4))
+    detector.detect(AnomalyDetector::ENTRIES, entries: entries, central_directory_location: cdir_location)
+
+    read_local_headers(entries, io, detector, cdir_location) if read_local_headers
+
+    entries.each { |e| e.sanity_check = sanity_check }
+    Archive.new(entries, detector.anomalies)
   end
 
   # Sometimes you might encounter truncated ZIP files, which do not contain
@@ -257,33 +477,23 @@ class ZipKit::FileReader
   # contain all the necessary information about the contained file.
   #
   # @param io[#tell, #read, #seek] the IO-ish object to read the local file
-  # headers from @return [Array<ZipEntry>] an array of entries that could be
-  # recovered before hitting EOF
-  def read_zip_straight_ahead(io:)
-    entries = []
-    loop do
-      cur_offset = io.tell
-      entry = read_local_file_header(io: io)
-      if entry.uses_data_descriptor?
-        raise UnsupportedFeature, "The local file header at #{cur_offset} uses \
-                                  a data descriptor and the start of next entry \
-                                  cannot be found"
-      end
-      entries << entry
-      next_local_header_offset = entry.compressed_data_offset + entry.compressed_size
-      log do
-        "Recovered a local file file header at offset %<cur_offset>d, seeking to the next at %<header_offset>d" %
-          {cur_offset: cur_offset, header_offset: next_local_header_offset}
-      end
-      seek(io, next_local_header_offset) # Seek to the next entry, and raise if seek is impossible
-    end
-    entries
-  rescue ReadError, RangeError # RangeError is raised if offset exceeds int32/int64 range
-    log do
-      "Got a read/seek error after reaching %<cur_offset>d, no more entries can be recovered" %
-        {cur_offset: cur_offset}
-    end
-    entries
+  # headers from
+  # @param validate[Symbol, SanityCheck] what to do about anomalies, see {#read_zip_structure}. What needs the central directory does
+  #   not get looked at. By default several entries with the same path get recorded and do not raise: if writing a file failed and got
+  #   retried ({ZipKit::Streamer#rollback!}) both attempts are going to be there, and only the central directory knows which one is good.
+  # @raise [SuspiciousArchive] if one of the safety checks fails
+  # @return [Archive] the entries that could be recovered before hitting EOF, and the anomalies
+  def read_zip_straight_ahead(io:, validate: :raise)
+    sanity_check = (validate == :raise) ? SanityCheck.default.record(:conflicting_paths) : SanityCheck.from(validate)
+    detector = AnomalyDetector.new(sanity_check)
+
+    entries, stopped_at = recover_entries(io, detector)
+    detector.detect(AnomalyDetector::RECOVERED_ENTRIES,
+      entries: entries,
+      stopped_at: stopped_at,
+      following_signature: (read_signature_at(io, stopped_at) unless detector.ignores?(Anomaly::IncompleteRecovery)))
+    entries.each { |e| e.sanity_check = sanity_check }
+    Archive.new(entries, detector.anomalies)
   end
 
   # Parse the local header entry and get the offset in the IO at which the
@@ -405,15 +615,68 @@ class ZipKit::FileReader
 
   private
 
-  def read_local_headers(entries, io)
-    entries.each_with_index do |entry, i|
-      log do
-        "Reading the local header for entry %<index>d at offset %<offset>d" %
-          {index: i, offset: entry.local_file_header_offset}
+  def recover_entries(io, detector)
+    entries = []
+    next_local_header_offset = io.tell
+    loop do
+      cur_offset = io.tell
+      entry = read_local_file_header(io: io)
+      if entry.uses_data_descriptor?
+        raise UnsupportedFeature, "The local file header at #{cur_offset} uses \
+                                  a data descriptor and the start of next entry \
+                                  cannot be found"
       end
-      off = get_compressed_data_offset(io: io,
-        local_file_header_offset: entry.local_file_header_offset)
-      entry.compressed_data_offset = off
+      entries << entry
+      # Finding out once is enough if it does not raise
+      detector.detect([Anomaly::TooManyEntries], num_entries: entries.length) if detector.anomalies.empty?
+      next_local_header_offset = entry.compressed_data_offset + entry.compressed_size
+      log do
+        "Recovered a local file file header at offset %<cur_offset>d, seeking to the next at %<header_offset>d" %
+          {cur_offset: cur_offset, header_offset: next_local_header_offset}
+      end
+      seek(io, next_local_header_offset) # Seek to the next entry, and raise if seek is impossible
+    end
+  rescue SuspiciousArchive
+    raise
+  rescue ReadError, RangeError # RangeError is raised if offset exceeds int32/int64 range
+    log do
+      "Got a read/seek error after reaching %<cur_offset>d, no more entries can be recovered" %
+        {cur_offset: cur_offset}
+    end
+    [entries, next_local_header_offset]
+  end
+
+  def read_signature_at(io, offset)
+    io.seek(offset, IO::SEEK_SET)
+    io.read(4)
+  rescue ReadError, RangeError, SystemCallError
+    nil # The size of a damaged entry can lead to an offset which can't exist
+  end
+
+  def read_local_headers(entries, io, detector, cdir_location)
+    # In the order they are in the archive, so that we can stop at the first overlap instead of reading
+    # up to 128 KB of filename and extra field for every one of the overlapping entries
+    furthest = nil
+    entries.sort_by(&:local_file_header_offset).each do |entry|
+      log do
+        "Reading the local header for entry %<filename>s at offset %<offset>d" %
+          {filename: entry.filename, offset: entry.local_file_header_offset}
+      end
+      begin
+        seek(io, entry.local_file_header_offset)
+        local_header = read_local_file_header(io: io)
+      rescue ReadError, RangeError => e # RangeError is raised if offset exceeds int32/int64 range
+        detector.detect(AnomalyDetector::MISSING_LOCAL_HEADER, entry: entry, error: e)
+        next
+      end
+      entry.compressed_data_offset = local_header.compressed_data_offset
+
+      detector.detect(AnomalyDetector::LOCAL_HEADER,
+        entry: entry,
+        local_header: local_header,
+        entries: [furthest, entry].compact,
+        central_directory_location: cdir_location)
+      furthest = [furthest, entry].compact.max_by { |e| Anomaly::OverlappingEntries.end_of(e) }
     end
   end
 
@@ -532,7 +795,10 @@ class ZipKit::FileReader
       # Parse out the extra fields
       extra_table = parse_out_extra_fields(extras)
 
-      # ...of which we really only need the Zip64 extra
+      # The Unicode path is prefixed with the version and the CRC32 of the standard filename
+      e.unicode_path = extra_table[0x7075].byteslice(5..-1) if extra_table[0x7075]
+
+      # ...and the Zip64 extra
       if zip64_extra_contents ||= extra_table[1]
         # If the Zip64 extra is present, we let it override all
         # the values fetched from the conventional header
@@ -559,7 +825,7 @@ class ZipKit::FileReader
     end
   end
 
-  def get_eocd_offset(file_io, zip_file_size)
+  def get_eocd_offset(file_io, zip_file_size, detector)
     # Start reading from the _comment_ of the zip file (from the very end).
     # The maximum size of the comment is 0xFFFF (what fits in 2 bytes)
     implied_position_of_eocd_record = zip_file_size - MAX_END_OF_CENTRAL_DIRECTORY_RECORD_SIZE
@@ -570,16 +836,53 @@ class ZipKit::FileReader
     file_io.seek(implied_position_of_eocd_record, IO::SEEK_SET)
     str_containing_eocd_record = file_io.read(MAX_END_OF_CENTRAL_DIRECTORY_RECORD_SIZE)
     raise MissingEOCD if str_containing_eocd_record.nil? # Empty IO
-    eocd_idx_in_buf = locate_eocd_signature(str_containing_eocd_record)
+    eocd_offsets = locate_eocd_signatures(str_containing_eocd_record).map { |idx| implied_position_of_eocd_record + idx }
+    raise MissingEOCD if eocd_offsets.empty?
 
-    raise MissingEOCD unless eocd_idx_in_buf
-
-    eocd_offset = implied_position_of_eocd_record + eocd_idx_in_buf
+    eocd_offset = pick_eocd_offset(file_io, eocd_offsets, detector)
     log do
       "Found EOCD signature at offset %<offset>d" % {offset: eocd_offset}
     end
 
     eocd_offset
+  end
+
+  # An archive stored inside of this one has an EOCD record too, and if its comment size happens to match we will
+  # find that one first. But its offsets count from the start of the inner archive, so it leads nowhere.
+  def pick_eocd_offset(io, eocd_offsets, detector)
+    return eocd_offsets.first if eocd_offsets.one?
+
+    # There can be thousands of these in a crafted archive, and checking them takes reads
+    usable = eocd_offsets.first(MAX_EOCD_CANDIDATES).select { |offset| eocd_leads_to_central_directory?(io, offset) }
+    detector.detect(AnomalyDetector::END_OF_ARCHIVE, eocd_offsets: eocd_offsets, usable_eocd_offsets: usable, max_eocd_candidates: MAX_EOCD_CANDIDATES)
+    usable.first || eocd_offsets.first
+  end
+
+  def eocd_leads_to_central_directory?(io, eocd_offset)
+    zip64_eocd_offset = get_zip64_eocd_location(io, eocd_offset)
+    num_files, cdir_location, _cdir_size =
+      if zip64_eocd_offset
+        num_files_and_central_directory_offset_zip64(io, zip64_eocd_offset, eocd_offset)
+      else
+        num_files_and_central_directory_offset(io, eocd_offset)
+      end
+    cdir_end = zip64_eocd_offset || eocd_offset
+    return cdir_location == cdir_end if num_files.zero?
+    central_directory_at?(io, cdir_location, cdir_end)
+  rescue ReadError, UnsupportedFeature
+    false
+  end
+
+  # Tells whether there is a central directory entry at the offset, which leads to an actual local header
+  def central_directory_at?(io, offset, cdir_end)
+    return false if offset + SIZE_OF_CDIR_ENTRY_FIXED_FIELDS > cdir_end
+    seek(io, offset)
+    entry = read_cdir_entry(StringIO.new(read_n(io, [MAX_SIZE_OF_CDIR_ENTRY, cdir_end - offset].min)))
+    seek(io, entry.local_file_header_offset)
+    assert_signature(io, 0x04034b50)
+    true
+  rescue ReadError
+    false
   end
 
   def all_indices_of_substr_in_str(of_substring, in_string)
@@ -599,27 +902,17 @@ class ZipKit::FileReader
   # at the end. To do so, we first find all indices of the signature in the trailer
   # string, and then check whether the bytestring starting at the signature and
   # ending at the end of string satisfies that given pattern.
-  def locate_eocd_signature(in_str)
-    eocd_signature = 0x06054b50
-    eocd_signature_str = [eocd_signature].pack("V")
-    unpack_pattern = "VvvvvVVv"
+  def locate_eocd_signatures(in_str)
+    eocd_signature_str = [0x06054b50].pack("V")
     minimum_record_size = 22
-    str_size = in_str.bytesize
-    indices = all_indices_of_substr_in_str(eocd_signature_str, in_str)
-    indices.each do |check_at|
-      maybe_record = in_str[check_at..str_size]
-      # If the record is smaller than the minimum - we will never recover anything
-      break if maybe_record.bytesize < minimum_record_size
+    comment_size_offset = 20
+    all_indices_of_substr_in_str(eocd_signature_str, in_str).select do |check_at|
       # Now we check if the record ends with the combination
       # of the comment size and an arbitrary byte string of that size.
-      # If it does - we found our match
-      *_unused, comment_size = maybe_record.unpack(unpack_pattern)
-      if (maybe_record.bytesize - minimum_record_size) == comment_size
-        return check_at # Found the EOCD marker location
-      end
+      # If it does - we found our match. A record cut short by the end of the string can never match.
+      comment_size_available = in_str.bytesize - check_at - minimum_record_size
+      comment_size_available >= 0 && in_str.unpack1("@#{check_at + comment_size_offset}v") == comment_size_available
     end
-    # If we haven't caught anything, return nil deliberately instead of returning the last statement
-    nil
   end
 
   # Find the Zip64 EOCD locator segment offset. Do this by seeking backwards from the
@@ -707,6 +1000,8 @@ class ZipKit::FileReader
   # disk number, internal and external attributes and the local header offset at the end
   CDIR_ENTRY_FIXED_FIELDS_UNPACKSPEC = "VvvvvvvVVVvvvvvVV"
   SIZE_OF_CDIR_ENTRY_FIXED_FIELDS = 46
+  # ...plus the filename, the extra field and the comment
+  MAX_SIZE_OF_CDIR_ENTRY = SIZE_OF_CDIR_ENTRY_FIXED_FIELDS + (3 * 0xFFFF)
 
   # To prevent too many tiny reads, read the maximum possible size of end of
   # central directory record upfront (all the fixed fields + at most 0xFFFF
@@ -720,6 +1015,9 @@ class ZipKit::FileReader
     2 + # Number of files in the cdir of this disk
     2 + # The comment size
     0xFFFF # Maximum comment size
+
+  # How many of the possible EOCD records to look at, if there is more than one
+  MAX_EOCD_CANDIDATES = 16
 
   # How many bytes more than the declared central directory size we are willing to read
   MAX_CENTRAL_DIRECTORY_SIZE_ERROR = 0xFFFF
@@ -759,8 +1057,8 @@ class ZipKit::FileReader
 
   private_constant :C_UINT4, :C_UINT2, :C_UINT8, :MAX_END_OF_CENTRAL_DIRECTORY_RECORD_SIZE,
     :LOCAL_HEADER_FIXED_FIELDS_UNPACKSPEC, :SIZE_OF_LOCAL_HEADER_FIXED_FIELDS,
-    :CDIR_ENTRY_FIXED_FIELDS_UNPACKSPEC, :SIZE_OF_CDIR_ENTRY_FIXED_FIELDS,
-    :LOCAL_HEADER_READ_SIZE, :SIZE_OF_USABLE_EOCD_RECORD, :MAX_CENTRAL_DIRECTORY_SIZE_ERROR,
+    :CDIR_ENTRY_FIXED_FIELDS_UNPACKSPEC, :SIZE_OF_CDIR_ENTRY_FIXED_FIELDS, :MAX_SIZE_OF_CDIR_ENTRY,
+    :LOCAL_HEADER_READ_SIZE, :SIZE_OF_USABLE_EOCD_RECORD, :MAX_CENTRAL_DIRECTORY_SIZE_ERROR, :MAX_EOCD_CANDIDATES,
     :SIZE_OF_EXTRA_FIELD_RECORD_HEADER
 
   # Is provided as a stub to be overridden in a subclass if you need it. Will report

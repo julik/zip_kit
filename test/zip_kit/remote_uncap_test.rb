@@ -47,7 +47,7 @@ class RemoteUncapTest < TestCase
     payload2.rewind
 
     files = ZipKit::RemoteUncap.files_within_zip_at("http://#{@server_addr}/temp.zip")
-    assert_kind_of Array, files
+    assert_kind_of ZipKit::FileReader::Archive, files
     assert_equal 2, files.length
 
     first, second = *files

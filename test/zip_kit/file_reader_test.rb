@@ -1,4 +1,5 @@
 require "test_helper"
+require "timeout"
 
 class FileReaderTest < TestCase
   context "with a file without EOCD" do
@@ -69,11 +70,11 @@ class FileReaderTest < TestCase
         crc32: 0,
         gp_flags: 0,
         mtime: Time.now,
-        storage_mode: 0)
+        storage_mode: 8)
       zipfile.rewind
       recovered_entries = ZipKit::FileReader.read_zip_straight_ahead(io: zipfile)
       assert_equal 1, recovered_entries.length
-      entry = recovered_entries.shift
+      entry = recovered_entries.first
       assert_equal 0xFFFFFFFFFF, entry.compressed_size
     end
 
@@ -178,7 +179,8 @@ class FileReaderTest < TestCase
 
     test "raises a ReadError" do
       assert_raises(ZipKit::FileReader::ReadError) do
-        ZipKit::FileReader.read_zip_structure(io: zip_with_local_header_offset(2**64 - 1))
+        ZipKit::FileReader.read_zip_structure(io: zip_with_local_header_offset(2**64 - 1),
+          validate: ZipKit::FileReader::SanityCheck.default.ignore(:overlapping_entries))
       end
     end
   end
@@ -248,6 +250,28 @@ class FileReaderTest < TestCase
     end
   end
 
+  context "with a deflated entry where zlib has output pending once it is out of input" do
+    test "reads all of the entry and reaches the end" do
+      contents = "a" * ((16 * 1024) + 1)
+      zipfile = StringIO.new
+      ZipKit::Streamer.open(zipfile) { |zip| zip.write_deflated_file("a.txt") { |sink| sink << contents } }
+      entry = ZipKit::FileReader.read_zip_structure(io: zipfile).first
+
+      [nil, 1, 7, 1024].each do |n_bytes|
+        reader = entry.extractor_from(zipfile)
+        readback = +""
+        Timeout.timeout(5) { readback << reader.extract(n_bytes) until reader.eof? }
+        assert_equal contents, readback
+      end
+    end
+  end
+
+  test "has a common superclass for its errors" do
+    errors = ZipKit::FileReader.constants.map { |name| ZipKit::FileReader.const_get(name) }.select { |const| const.is_a?(Class) && const < StandardError }
+    assert_operator errors.length, :>=, 7
+    assert_equal [], errors.reject { |error_class| error_class <= ZipKit::FileReader::Error }
+  end
+
   context "with an end-to-end ZIP file to read" do
     test "reads and uncompresses the file written deflated with data descriptors" do
       zipfile = StringIO.new
@@ -311,7 +335,7 @@ class FileReaderTest < TestCase
       assert_predicate reader, :eof?
     end
 
-    test "raises if the deflated data is cut short" do
+    test "returns what there is to inflate, and then raises, if the deflated data is cut short" do
       contents = Random.new(1).bytes(1024)
       compressed = Zlib::Deflate.new(Zlib::DEFAULT_COMPRESSION, -Zlib::MAX_WBITS).deflate(contents, Zlib::FINISH).byteslice(0, 512)
       zipfile = StringIO.new
@@ -321,7 +345,10 @@ class FileReaderTest < TestCase
       end
 
       reader = ZipKit::FileReader.read_zip_structure(io: zipfile).first.extractor_from(zipfile)
-      assert_raises(Zlib::BufError) { reader.extract }
+      extracted = reader.extract
+      assert_equal 507, extracted.bytesize # The header of a stored block takes 5 bytes
+      assert contents.start_with?(extracted)
+      assert_raises(ZipKit::FileReader::InvalidStructure) { reader.extract }
     end
 
     test "performs local file header reads by default" do
@@ -529,7 +556,8 @@ class FileReaderTest < TestCase
       comment: evil_str)
 
     z.rewind
-    entries = ZipKit::FileReader.read_zip_structure(io: z)
+    # The signature contains control characters, which are not permitted in filenames
+    entries = ZipKit::FileReader.read_zip_structure(io: z, validate: ZipKit::FileReader::SanityCheck.default.ignore(:unsafe_filename))
     assert_equal 1, entries.length
   end
 
@@ -589,7 +617,7 @@ class FileReaderTest < TestCase
         crc32: 0,
         gp_flags: 0,
         mtime: Time.now,
-        storage_mode: 0)
+        storage_mode: 8)
 
       # Pad the extra field with 2 zero bytes, which is too few to parse as a record
       header = zipfile.string.b

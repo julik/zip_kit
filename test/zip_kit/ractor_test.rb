@@ -174,4 +174,59 @@ class RactorTest < TestCase
     end
     assert_match(/only differs from/, ractor.value)
   end
+
+  test "only has constants which can be used in every Ractor" do
+    # `constants` leaves the private ones out, so take everything which looks like a constant in the source
+    source = Dir[File.expand_path("../../lib/**/*.rb", __dir__)].map { |path| File.read(path) }.join
+    names = source.scan(/\b[A-Z]\w*/).uniq
+    modules = [ZipKit]
+    constants = {}
+    while (mod = modules.shift)
+      names.select { |name| mod.const_defined?(name, false) }.each do |name|
+        value = constants["#{mod}::#{name}"] = mod.const_get(name, false)
+        modules << value if value.is_a?(Module) && value.name.start_with?("#{mod}::")
+      end
+    end
+
+    assert_includes constants.keys, "ZipKit::FileReader::Anomaly::PathTraversal::LOOKALIKE"
+    assert_equal [], constants.reject { |_name, value| Ractor.shareable?(value) }.keys
+  end
+
+  test "finds the same anomalies in a Ractor" do
+    find_anomalies = <<~RUBY
+      lambda do |bytes, sanity_check|
+        io = StringIO.new(bytes)
+        archive = ZipKit::FileReader.read_zip_structure(io: io, validate: sanity_check)
+        found = archive.anomalies.map(&:message)
+        archive.each do |entry|
+          reader = entry.extractor_from(io)
+          10.times { reader.extract(1024) unless reader.eof? }
+          found.concat(reader.anomalies.map(&:message))
+        rescue ZipKit::FileReader::Error => e
+          found << e.message
+        end
+        found
+      rescue ZipKit::FileReader::Error => e
+        [e.message]
+      end
+    RUBY
+
+    funky = StringIO.new
+    ZipKit::Streamer.open(funky) do |zip|
+      ["caf\u00E9.txt", "CAFE\u0301.txt", "..\uFF0Fa", "%2e%2e/b", "a//b", "a\u200Bb", "con.txt", "a\nb", "\xE9".b].each do |filename|
+        zip.write_stored_file(filename) { |sink| sink << "a" }
+      end
+    end
+    archives = Dir[File.expand_path("evil_zips/*.zip", __dir__)].sort.map { |path| File.binread(path) } + [funky.string]
+    sanity_checks = [ZipKit::FileReader::SanityCheck.default, ZipKit::FileReader::SanityCheck.record_all]
+
+    expected = sanity_checks.map { |check| archives.map { |bytes| eval(find_anomalies).call(bytes, check) } } # standard:disable Security/Eval
+    ractors = sanity_checks.map do |check|
+      Ractor.new(archives, check, find_anomalies) do |archives, check, code|
+        archives.map { |bytes| eval(code).call(bytes, check) } # standard:disable Security/Eval
+      end
+    end
+    assert_operator expected.last.last.length, :>=, 8
+    assert_equal expected, ractors.map(&:value)
+  end
 end

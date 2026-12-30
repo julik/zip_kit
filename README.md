@@ -276,6 +276,43 @@ but it was designed for a specific purpose (highly-parallel unpacking of remotel
 as such it performs it's function quite well. Please beware of the security implications of using ZIP readers
 that have not been formally verified (ours hasn't been).
 
+By default the reader refuses archives which look like ZIP bombs, spoof their sizes, or contain unsafe paths. It raises `ZipKit::FileReader::SuspiciousArchive`
+with an explanation. Use a `SanityCheck` to be stricter or more lenient - what you do not mention stays as it is:
+
+```ruby
+UPLOADS = ZipKit::FileReader::SanityCheck.default
+  .raise_on(:too_many_entries, limit: 10_000)
+  .raise_on(:excessive_uncompressed_size, limit: 5 * 1024**3) # there is no limit by default
+  .record(:unknown_filename_encoding)
+  .ignore(:casefold_conflict) # we unpack on Linux
+
+ZipKit::FileReader.read_zip_structure(io: file, validate: UPLOADS)
+```
+
+See `ZipKit::FileReader::SanityCheck` for everything it looks for. If you have to get at whatever is left in a broken archive you trust,
+use `validate: :VERY_DANGEROUSLY_IGNORE`. It skips all of the checks, and there will be nothing between you and a ZIP bomb.
+
+Things which are odd about an archive but do not affect reading it get recorded instead. Use `validate: :record` to only record
+and never raise. They are available from the returned object, which otherwise behaves like a list of entries:
+
+```ruby
+archive = ZipKit::FileReader.read_zip_structure(io: file)
+archive.anomalies.each { |anomaly| logger.info(anomaly.message) }
+archive.anomalies.grep(ZipKit::FileReader::Anomaly::LocalHeaderMismatch).map(&:entry)
+```
+
+Symlinks get read like all the other entries, so check before you extract. If you do not expect any, refuse the
+archive with `SanityCheck.default.raise_on(:symlink)`. If you want to recreate them, the `SymlinkResolver`
+tells where they lead and raises `UnsafeSymlink` if that is not a file or a directory in the same archive:
+
+```ruby
+symlinks = ZipKit::FileReader::SymlinkResolver.new(entries: archive, io: file)
+archive.select(&:symlink?).each do |entry|
+  symlinks.realpath(entry) #=> "Versions/A/Resources"
+  entry.symlink_target_from(file) #=> "../Versions/Current/Resources", which is what you give to `File.symlink`
+end
+```
+
 ## Contributing to zip_kit
 
 * Check out the latest `main` to make sure the feature hasn't been implemented or the bug hasn't been fixed yet.
