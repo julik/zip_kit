@@ -592,7 +592,7 @@ class FileReaderTest < TestCase
         storage_mode: 0)
 
       # Pad the extra field with 2 zero bytes, which is too few to parse as a record
-      header = zipfile.string.dup
+      header = zipfile.string.b
       filename_size, extra_size = header.unpack("@26vv")
       header[28, 2] = [extra_size + 2].pack("v")
       header.insert(30 + filename_size + extra_size, "\x00\x00".b)
@@ -612,7 +612,7 @@ class FileReaderTest < TestCase
 
       # Pad the extra field of the only central directory entry with 2 zero bytes,
       # growing the declared size of the central directory to match
-      zip = io.string.dup
+      zip = io.string.b
       eocd_offset = zip.rindex("PK\x05\x06".b)
       cdir_size, cdir_offset = zip.unpack("@#{eocd_offset + 12}VV")
       filename_size, extra_size = zip.unpack("@#{cdir_offset + 28}vv")
