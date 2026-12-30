@@ -15,8 +15,7 @@
 * Limit the size of the central directory `FileReader` is willing to read into memory to 128 MB. Adjust it with `SanityCheck.default.raise_on(:oversized_central_directory, limit: bytes)`.
 * Raise `FileReader::InvalidStructure` when the deflated data of an entry is damaged, instead of letting a `Zlib::DataError` through. The original exception is available from `cause`.
 * Raise `FileReader::UnsupportedFeature` from `ZipEntry#extractor_from` for encrypted entries, instead of returning the encrypted data or failing to inflate it.
-* Raise when the data of an entry ends prematurely, instead of returning `nil` from `extract` while `eof?` stays `false`. This made the documented `extract(...) until reader.eof?` loop run forever.
-* Fix the reader for deflated entries losing the end of the entry (or all of it, if it was small) when zlib still had output pending after the last of the compressed data. `extract` would then return `nil` and `eof?` would stay `false`, so the loop would run forever here too. This happened with data which compresses very well, and has been there since 6.4.3.
+* Raise `FileReader::InvalidStructure` when the data of an entry ends prematurely, after returning everything there was. For stored entries `extract` used to return `nil` while `eof?` stays `false`, which made the documented `extract(...) until reader.eof?` loop run forever. For deflated ones it is `Zlib::BufError` in 6.5.1, and the last of the data is lost.
 * Make `auto_rename_duplicate_filenames: true` ignore case and Unicode normalization. After `README.txt` a `readme.txt` now becomes `readme (1).txt`, as otherwise one would overwrite the other when unpacked on macOS or Windows. Without automatic renaming nothing changes.
 * Make `Streamer.new(ocf: true)` work outside of the main Ractor. It raised a `Ractor::IsolationError` for every filename there, since `String#unicode_normalize` only works in the main Ractor.
 

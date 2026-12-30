@@ -329,7 +329,7 @@ class FileReaderTest < TestCase
       assert_predicate reader, :eof?
     end
 
-    test "raises if the deflated data is cut short" do
+    test "returns what there is to inflate, and then raises, if the deflated data is cut short" do
       contents = Random.new(1).bytes(1024)
       compressed = Zlib::Deflate.new(Zlib::DEFAULT_COMPRESSION, -Zlib::MAX_WBITS).deflate(contents, Zlib::FINISH).byteslice(0, 512)
       zipfile = StringIO.new
@@ -339,7 +339,10 @@ class FileReaderTest < TestCase
       end
 
       reader = ZipKit::FileReader.read_zip_structure(io: zipfile).first.extractor_from(zipfile)
-      assert_raises(Zlib::BufError) { reader.extract }
+      extracted = reader.extract
+      assert_equal 507, extracted.bytesize # The header of a stored block takes 5 bytes
+      assert contents.start_with?(extracted)
+      assert_raises(ZipKit::FileReader::InvalidStructure) { reader.extract }
     end
 
     test "performs local file header reads by default" do

@@ -34,6 +34,8 @@ class ZipKit::FileReader::AnomalyDetector
     Anomaly::ExcessiveUncompressedSize,
     Anomaly::PathTraversal,
     Anomaly::UnsafeFilename,
+    Anomaly::BackslashInFilename,
+    Anomaly::RedundantPathComponent,
     Anomaly::UnknownFilenameEncoding,
     Anomaly::WriteThroughSymlink,
     Anomaly::ConflictingPaths,

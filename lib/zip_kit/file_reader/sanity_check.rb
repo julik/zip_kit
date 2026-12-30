@@ -40,8 +40,10 @@
 # * `:path_traversal` - a filename leads outside of the directory the archive gets unpacked to: absolute paths, drive letters, "~",
 #    and "..", even if it is encoded or made of lookalike characters
 # * `:write_through_symlink` - an entry would get written to wherever a symlink points
-# * `:unsafe_filename` - a filename is empty, or has control characters, backslashes, empty and "." path components,
-#    or more than 30 combining characters in a row
+# * `:unsafe_filename` - a filename is empty, has control characters, or more than 30 combining characters in a row
+# * `:backslash_in_filename` - some programs on Windows use a backslash as the directory separator. Record this to accept their
+#    archives, and decide for yourself whether `a\b` is a file or a directory with a file in it
+# * `:redundant_path_component` - a filename has empty or "." path components, like `./a` or `a//b`
 # * `:unknown_filename_encoding` - a filename is neither ASCII nor valid UTF-8. Whether it is flagged as UTF-8 does not matter,
 #    archives made on macOS do not have the flag. Record this to accept archives which use legacy encodings
 # * `:conflicting_paths` - two entries unpack to the same path, or need a file to be a directory. Gets recorded when reading straight

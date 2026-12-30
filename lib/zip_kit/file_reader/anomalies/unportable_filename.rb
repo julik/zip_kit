@@ -4,7 +4,7 @@
 class ZipKit::FileReader::Anomaly::UnportableFilename < ZipKit::FileReader::Anomaly
   # See https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file
   DEVICE = %r{(?:\A|/)((?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$) *)(?:[.:/]|\z)}i
-  # Except for "." and "..", those are up to UnsafeFilename and PathTraversal
+  # Except for "." and "..", those are up to RedundantPathComponent and PathTraversal
   TRAILING_DOT_OR_SPACE = %r{(?:[^/. ][. ]+|(?:\A|/) +)(?:/|\z)}
   private_constant :DEVICE, :TRAILING_DOT_OR_SPACE
 

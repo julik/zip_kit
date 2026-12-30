@@ -101,6 +101,7 @@ class ZipKit::FileReader::Anomaly
 end
 
 require_relative "anomalies/paths"
+require_relative "anomalies/backslash_in_filename"
 require_relative "anomalies/checksum_mismatch"
 require_relative "anomalies/competing_central_directories"
 require_relative "anomalies/compression_bomb"
@@ -118,6 +119,7 @@ require_relative "anomalies/overlapping_entries"
 require_relative "anomalies/oversized_central_directory"
 require_relative "anomalies/path_traversal"
 require_relative "anomalies/planted_central_directory"
+require_relative "anomalies/redundant_path_component"
 require_relative "anomalies/similar_filenames"
 require_relative "anomalies/spoofed_entry_count"
 require_relative "anomalies/spoofed_size"

@@ -74,6 +74,27 @@ class FileReaderSanityCheckTest < TestCase
     assert_equal :similar_filenames, error.kind
   end
 
+  test "can accept backslashes without accepting anything worse" do
+    zip_of = ->(filename) do
+      out = StringIO.new("".b)
+      writer = ZipKit::ZipWriter.new
+      attributes = {filename: filename, compressed_size: 0, uncompressed_size: 0, crc32: 0, gp_flags: 0, mtime: Time.at(0), storage_mode: 0}
+      writer.write_local_file_header(io: out, **attributes)
+      cdir_at = out.tell
+      writer.write_central_directory_file_header(io: out, local_file_header_location: 0, **attributes)
+      writer.write_end_of_central_directory(io: out, start_of_central_directory_location: cdir_at, central_directory_size: out.tell - cdir_at, num_files_in_archive: 1)
+      out
+    end
+    sanity_check = SanityCheck.default.record(:backslash_in_filename)
+
+    archive = ZipKit::FileReader.read_zip_structure(io: zip_of.call("img\\a.jpg"), validate: sanity_check)
+    assert_equal [:backslash_in_filename], archive.anomalies.map(&:kind)
+    {"img\\a\0.jpg" => :unsafe_filename, "..\\a.jpg" => :path_traversal, "C:\\a.jpg" => :path_traversal}.each do |filename, kind|
+      error = assert_raises(ZipKit::FileReader::SuspiciousArchive) { ZipKit::FileReader.read_zip_structure(io: zip_of.call(filename), validate: sanity_check) }
+      assert_equal kind, error.kind
+    end
+  end
+
   test "has a documented name for every anomaly" do
     documentation = File.read(File.expand_path("../../lib/zip_kit/file_reader/sanity_check.rb", __dir__))
     (Anomaly.constants.map { |name| Anomaly.const_get(name) }.grep(Class) - [Anomaly::UnsafeSymlink]).each do |anomaly_class|

@@ -101,7 +101,9 @@ class ZipKit::FileReader::InflatingReader
   def drain_inflater(&blk)
     @zlib_inflater.finish(&blk)
   rescue Zlib::BufError
-    # The deflate stream is truncated. We raise on the next call, so that the caller still gets what we did inflate
+    # The deflate stream is truncated. We raise on the next call, so that the caller still gets what we did inflate -
+    # the last of which is in the buffer, and does not get passed to the block
+    blk.call(@zlib_inflater.flush_next_out)
   end
 
   def raise_truncated

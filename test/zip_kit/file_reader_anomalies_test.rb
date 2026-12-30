@@ -343,12 +343,6 @@ class FileReaderAnomaliesTest < TestCase
   context "UnsafeFilename" do
     {
       "" => /empty filename/,
-      "dir\\file.txt" => /backslash/,
-      "." => /"\." path component/,
-      "./" => /"\." path component/,
-      "a/./f" => /"\." path component/,
-      "a//f" => /empty path component/,
-      "a//" => /empty path component/,
       "a\0b" => /NUL byte/,
       "a\tb" => /0x09/,
       "a\x7Fb" => /0x7F/
@@ -377,7 +371,28 @@ class FileReaderAnomaliesTest < TestCase
       [
         "a", "dir/", "dir/sub/file.txt", ".hidden", ".git/config", "..data/f", "a..b", "file.", "a b/c d", " leading", "aux.c", "Foo::Bar.3pm",
         "$HOME", "-rf", "a/b../c", "\u00E9.txt", "e\u0301.txt", "\u65E5\u672C\u8A9E/", "\u{1F469}\u200D\u{1F4BB}.png", "\u05D0\u200F.txt", "r\x82sum\x82.txt"
-      ].each { |filename| refute_detects_in Anomaly::UnsafeFilename, entry(filename) }
+      ].each do |filename|
+        [Anomaly::UnsafeFilename, Anomaly::BackslashInFilename, Anomaly::RedundantPathComponent].each do |anomaly_class|
+          refute_detects_in anomaly_class, entry(filename)
+        end
+      end
+    end
+
+    test "leaves what is up to the other anomalies alone" do
+      ["dir\\file.txt", "./a", "a//f"].each { |filename| refute_detects_in Anomaly::UnsafeFilename, entry(filename) }
+    end
+  end
+
+  test "BackslashInFilename detects backslashes" do
+    assert_detects_in Anomaly::BackslashInFilename, entry("dir\\file.txt"), message: /backslash/
+  end
+
+  test "RedundantPathComponent detects empty and current directory components" do
+    [".", "./", "./f", "a/./f", "a/."].each do |filename|
+      assert_detects_in Anomaly::RedundantPathComponent, entry(filename), message: /has a "\." path component/
+    end
+    ["a//f", "a//"].each do |filename|
+      assert_detects_in Anomaly::RedundantPathComponent, entry(filename), message: /has an empty path component/
     end
   end
 

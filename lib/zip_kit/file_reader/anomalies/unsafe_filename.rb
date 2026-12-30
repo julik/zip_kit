@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
-# A filename which is empty, disguises itself, or can be spelled in several ways. If it leads outside of the
-# directory the archive gets unpacked to it is a {PathTraversal}.
+# A filename which is empty, or disguises itself
 class ZipKit::FileReader::Anomaly::UnsafeFilename < ZipKit::FileReader::Anomaly
   harmful!
 
@@ -11,9 +10,8 @@ class ZipKit::FileReader::Anomaly::UnsafeFilename < ZipKit::FileReader::Anomaly
   # Only embeddings, overrides and isolates. The LRM, RLM and ALM marks do occur in honest
   # Hebrew and Arabic filenames, and can't reorder the ASCII letters of a file extension
   BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/
-  CURRENT_DIRECTORY_COMPONENT = %r{(?:\A|/)\.(?=/|\z)}
 
-  private_constant :CONTROL_CHARACTERS, :UNICODE_CONTROL_CHARACTERS, :BIDI_CONTROLS, :CURRENT_DIRECTORY_COMPONENT
+  private_constant :CONTROL_CHARACTERS, :UNICODE_CONTROL_CHARACTERS, :BIDI_CONTROLS
 
   class << self
     def problem_with(entry)
@@ -33,15 +31,6 @@ class ZipKit::FileReader::Anomaly::UnsafeFilename < ZipKit::FileReader::Anomaly
       elsif (character = name[CONTROL_CHARACTERS])
         "The filename #{quote(name)} contains the control character 0x#{"%02X" % character.ord}. " \
           "Control characters can disguise a filename, forge lines in logs or in file listings, and send escape sequences to a terminal."
-      elsif name.include?("\\")
-        "The filename #{quote(name)} contains a backslash. It is a directory separator on Windows but " \
-          "a normal character elsewhere, so the same entry ends up in different places. The ZIP specification only permits forward slashes."
-      elsif name.include?("//")
-        "The filename #{quote(name)} has an empty path component. The same file can be " \
-          "spelled in several ways like this, which defeats checks for duplicate and forbidden paths."
-      elsif name.match?(CURRENT_DIRECTORY_COMPONENT)
-        "The filename #{quote(name)} has a \".\" path component. The same file can be " \
-          "spelled in several ways like this, which defeats checks for duplicate and forbidden paths."
       end
     end
 
