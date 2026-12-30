@@ -297,7 +297,7 @@ class FileReaderTest < TestCase
       end
     end
 
-    test "returns nil without reaching eof? if the deflated data is cut short" do
+    test "raises if the deflated data is cut short" do
       contents = Random.new(1).bytes(1024)
       compressed = Zlib::Deflate.new(Zlib::DEFAULT_COMPRESSION, -Zlib::MAX_WBITS).deflate(contents, Zlib::FINISH).byteslice(0, 512)
       zipfile = StringIO.new
@@ -307,9 +307,7 @@ class FileReaderTest < TestCase
       end
 
       reader = ZipKit::FileReader.read_zip_structure(io: zipfile).first.extractor_from(zipfile)
-      assert contents.start_with?(reader.extract)
-      assert_nil reader.extract
-      refute_predicate reader, :eof?
+      assert_raises(Zlib::BufError) { reader.extract }
     end
 
     test "performs local file header reads by default" do

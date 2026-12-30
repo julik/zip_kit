@@ -3,6 +3,7 @@
 ## 6.5.1
 
 * Make `FileReader` extract highly compressible deflated entries in full. The reader stopped once it had read all of the compressed data, but zlib can still have output pending at that point - so the last part of the entry went missing and `extract` returned `nil` without `eof?` ever becoming `true`. For an entry of 16500 zero bytes that was all of it. Nothing was raised, so if you have extracted such entries by calling `extract` until it returns `nil`, compare the size of what you have got with `uncompressed_size`. (#50)
+* Raise `Zlib::BufError` when extracting a deflated entry whose data is cut short. `extract` returned `nil` before while `eof?` stayed `false`, so depending on how you wrote the loop you would get a shorter file or never leave the loop. Damaged data already raises a `Zlib::Error`, so if you rescue that you are covered. (#50)
 
 ## 6.5.0
 

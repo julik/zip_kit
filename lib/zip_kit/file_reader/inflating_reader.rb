@@ -40,21 +40,12 @@ class ZipKit::FileReader::InflatingReader
       inflated << chunk
     end
     @zlib_inflater.inflate(compressed_chunk, &append)
-    drain_inflater(&append) if @already_read == @compressed_data_size && !eof?
+    # zlib can still have output pending when it runs out of input
+    @zlib_inflater.finish(&append) if @already_read == @compressed_data_size
     inflated
   end
 
   def eof?
     @zlib_inflater.finished?
-  end
-
-  private
-
-  # When given a block, `inflate` can return once it is out of input while zlib still has output pending - up to
-  # the entire contents of a small entry. More input would push it out, but at the end of the data there is none
-  def drain_inflater(&blk)
-    @zlib_inflater.finish(&blk)
-  rescue Zlib::BufError
-    # The deflate stream is truncated. The next call to `extract` returns nil while `eof?` stays false
   end
 end
