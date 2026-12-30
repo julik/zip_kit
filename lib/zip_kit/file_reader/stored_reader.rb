@@ -2,11 +2,12 @@
 
 # Rubocop: convention: Missing top-level class documentation comment.
 class ZipKit::FileReader::StoredReader
-  def initialize(from_io, entry, validation:)
+  def initialize(from_io, entry, detector)
     @io = from_io
     @entry = entry
     @compressed_data_size = entry.compressed_size
-    @verify_crc32 = validation.check?(:crc32)
+    @detector = detector
+    @compute_crc32 = detector.wants?(ZipKit::FileReader::Anomaly::ChecksumMismatch)
     @crc32 = 0
     @already_read = 0
   end
@@ -32,9 +33,9 @@ class ZipKit::FileReader::StoredReader
     end
 
     @already_read += compressed_chunk.bytesize
-    if @verify_crc32
+    if @compute_crc32
       @crc32 = Zlib.crc32(compressed_chunk, @crc32)
-      @entry.verify_crc32!(@crc32) if eof?
+      @detector.detect(@detector.class::STORED_DATA, entry: @entry, actual_crc32: @crc32) if eof?
     end
     compressed_chunk
   end

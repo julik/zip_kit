@@ -24,7 +24,7 @@
 # * `duplicate_paths` - no two entries may unpack to the same path, or need a file to be a directory
 #
 # All of these are about things which can harm the reader, or the code which extracts the files. If something is
-# odd but harmless to us it gets reported as an {ZipKit::FileReader::Anomaly} instead.
+# odd but harmless to us it gets reported as an {ZipKit::FileReader::Anomaly} instead - and so does everything a disabled check finds.
 #
 # ## Limits (a number, or `nil` for no limit)
 #
@@ -80,18 +80,17 @@ class ZipKit::FileReader::Validation
     end
 
     @options = CHECKS.merge(LIMITS).merge(options).freeze
+    @limits = @options.select { |name, _value| LIMITS.key?(name) }.freeze
     freeze
   end
 
-  # @param check_name[Symbol] one of the checks
-  # @return [Boolean] whether the check has to be performed
-  def check?(check_name)
-    @options.fetch(check_name)
+  # @param option_name[Symbol] one of the checks or limits
+  # @return [Boolean] whether the check has to be performed, or whether there is a limit
+  def enabled?(option_name)
+    value = @options.fetch(option_name)
+    value != false && !value.nil?
   end
 
-  # @param limit_name[Symbol] one of the limits
-  # @return [Numeric, nil] the limit, or nil if there is none
-  def limit(limit_name)
-    @options.fetch(limit_name)
-  end
+  # @return [Hash] all of the limits, with nil for the ones which are not set
+  attr_reader :limits
 end

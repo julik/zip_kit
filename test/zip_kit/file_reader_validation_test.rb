@@ -2,6 +2,7 @@ require "test_helper"
 require "timeout"
 
 class FileReaderValidationTest < TestCase
+  Anomaly = ZipKit::FileReader::Anomaly
   EVIL_ZIPS = File.join(__dir__, "evil_zips")
 
   # Fixture => [the check which has to catch it, what the message has to explain].
@@ -28,15 +29,15 @@ class FileReaderValidationTest < TestCase
   }
 
   # These do not get in our way, so they get read - and reported if somebody is interested.
-  # Fixture => [kind of the anomaly, what the message has to say, filenames which get read]
+  # Fixture => [class of the anomaly, what the message has to say, filenames which get read]
   REPORTED = {
-    "count_hides_entries" => [:excess_central_directory_entries, /continues after the 1 entries/, ["harmless.txt"]],
-    "differential_zip64_eocd" => [:zip64_eocd_mismatch, /number of entries is 1 .+ but 2 in its Zip64/, ["harmless.txt", "evil.exe"]],
-    "differential_filename" => [:local_header_mismatch, /"wickedly.exe" in the central directory.+"harmless.txt" in its local header/, ["wickedly.exe"]],
-    "differential_storage_mode" => [:local_header_mismatch, /storage mode/, ["a.txt"]],
-    "differential_size" => [:local_header_mismatch, /compressed size.+is 3 in the central directory.+but 5/, ["a.txt"]],
-    "differential_unicode_path" => [:unicode_path_mismatch, /evil.exe" in its Unicode path extra field/, ["harmless.txt"]],
-    "nested_archive_with_eocd_reaching_the_end" => [:multiple_eocd_records, /2 possible/, ["report.docx"]]
+    "count_hides_entries" => [Anomaly::ExcessCentralDirectoryEntries, /continues after the 1 entries/, ["harmless.txt"]],
+    "differential_zip64_eocd" => [Anomaly::Zip64EOCDMismatch, /number of entries is 1 .+ but 2 in its Zip64/, ["harmless.txt", "evil.exe"]],
+    "differential_filename" => [Anomaly::LocalHeaderMismatch, /filename is "wickedly.exe", but "harmless.txt" in the local header/, ["wickedly.exe"]],
+    "differential_storage_mode" => [Anomaly::LocalHeaderMismatch, /storage mode/, ["a.txt"]],
+    "differential_size" => [Anomaly::LocalHeaderMismatch, /compressed size is 3, but 5/, ["a.txt"]],
+    "differential_unicode_path" => [Anomaly::UnicodePathMismatch, /evil.exe" in its Unicode path extra field/, ["harmless.txt"]],
+    "nested_archive_with_eocd_reaching_the_end" => [Anomaly::MultipleEOCDRecords, /2 possible/, ["report.docx"]]
   }
 
   CAUGHT_WHEN_EXTRACTING = {
@@ -75,12 +76,11 @@ class FileReaderValidationTest < TestCase
     end
   end
 
-  REPORTED.each do |name, (kind, message, filenames)|
+  REPORTED.each do |name, (anomaly_class, message, filenames)|
     test "reads and reports #{name}" do
       anomalies = []
       assert_equal filenames, read_evil_zip(name, anomalies: anomalies).map(&:filename)
-      assert_includes anomalies.map(&:kind), kind
-      assert_match message, anomalies.find { |a| a.kind == kind }.message
+      assert_match message, anomalies.grep(anomaly_class).map(&:message).first
 
       assert_equal filenames, read_evil_zip(name).map(&:filename)
     end
@@ -94,7 +94,7 @@ class FileReaderValidationTest < TestCase
       anomalies = []
       reader = entry.extractor_from(f, anomalies: anomalies)
       reader.extract(1) until reader.eof?
-      assert_equal [[:excess_compressed_data, entry]], anomalies.map { |a| [a.kind, a.entry] }
+      assert_equal [[Anomaly::ExcessCompressedData, entry]], anomalies.map { |a| [a.class, a.entry] }
     end
   end
 
@@ -400,7 +400,7 @@ class FileReaderValidationTest < TestCase
     def assert_reads_cleanly(io, filenames, anomalies: [])
       reported = []
       assert_equal filenames, ZipKit::FileReader.read_zip_structure(io: io, anomalies: reported).map(&:filename)
-      assert_equal anomalies, reported.map(&:kind)
+      assert_equal anomalies, reported.map(&:class)
     end
 
     test "reads an archive with stored Word documents in any position" do
@@ -436,7 +436,14 @@ class FileReaderValidationTest < TestCase
       doc = word_document
       eocd_at = zip.rindex("PK\x05\x06".b)
       zip = zip.byteslice(0, eocd_at + 20) + [doc.bytesize].pack("v") + doc
-      assert_reads_cleanly StringIO.new(zip), ["a.txt"], anomalies: [:multiple_eocd_records]
+      assert_reads_cleanly StringIO.new(zip), ["a.txt"], anomalies: [Anomaly::MultipleEOCDRecords]
+    end
+  end
+
+  test "reports what a disabled check would have raised for" do
+    open_evil_zip("overlap_entry_inside_stored_entry") do |f|
+      entries = ZipKit::FileReader.read_zip_structure(io: f, validate: {overlaps: false}, anomalies: (anomalies = []))
+      assert_equal [entries.last], anomalies.grep(Anomaly::OverlappingEntries).map(&:entry)
     end
   end
 
@@ -451,7 +458,7 @@ class FileReaderValidationTest < TestCase
 
     anomalies = []
     assert_equal 150, ZipKit::FileReader.read_zip_structure(io: out, anomalies: anomalies).length
-    assert_equal [:local_header_mismatch] * 100, anomalies.map(&:kind)
+    assert_equal [Anomaly::LocalHeaderMismatch] * 100, anomalies.map(&:class)
   end
 
   context "with harmless archives" do

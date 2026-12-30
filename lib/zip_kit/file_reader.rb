@@ -83,9 +83,8 @@ class ZipKit::FileReader
   require_relative "file_reader/stored_reader"
   require_relative "file_reader/inflating_reader"
   require_relative "file_reader/validation"
-  require_relative "file_reader/anomalies"
-  require_relative "file_reader/structure_checks"
-  require_relative "file_reader/entry_attribute_checks"
+  require_relative "file_reader/anomaly"
+  require_relative "file_reader/anomaly_detector"
   require_relative "file_reader/symlink_resolver"
 
   ReadError = Class.new(StandardError)
@@ -95,23 +94,28 @@ class ZipKit::FileReader
   # Raised when an archive looks like it has been crafted to attack whoever reads it. The message
   # explains the suspected mechanism, and which option turns the check off.
   class SuspiciousArchive < InvalidStructure
-    # @return [Symbol, nil] the name of the {Validation} option which governs the check that failed, if there is one
-    attr_reader :check
+    # @return [Anomaly] what we have found
+    attr_reader :anomaly
 
-    # @return [ZipEntry, nil] the offending entry, if the problem is with a specific entry
-    attr_reader :entry
-
-    # @param message[String] what is wrong with the archive, and what the attack would be
-    # @param check[Symbol, nil] the name of the {Validation} option
-    # @param entry[ZipEntry, nil] the offending entry
-    def initialize(message, check: nil, entry: nil)
-      @check = check
-      @entry = entry
+    # @param anomaly[Anomaly] what is wrong with the archive
+    def initialize(anomaly)
+      @anomaly = anomaly
+      message = anomaly.message
       if check
         turned_off = Validation::LIMITS.key?(check) ? nil : false
         message += " If you trust this archive, disable the check with `validate: {#{check}: #{turned_off.inspect}}`"
       end
       super(message)
+    end
+
+    # @return [Symbol, nil] the name of the {Validation} option which governs the check that failed, if there is one
+    def check
+      anomaly.class.option
+    end
+
+    # @return [ZipEntry, nil] the offending entry, if the problem is with a specific entry
+    def entry
+      anomaly.entry
     end
   end
 
@@ -130,7 +134,7 @@ class ZipKit::FileReader
     end
   end
 
-  private_constant :StoredReader, :InflatingReader, :StructureChecks, :EntryAttributeChecks, :AnomalyReport
+  private_constant :StoredReader, :InflatingReader, :AnomalyDetector
 
   # Represents a file within the ZIP archive being read. This is different from
   # the Entry object used in Streamer for ZIP writing, since during writing more
@@ -211,30 +215,21 @@ class ZipKit::FileReader
     # The latter two can only be found out at the very end, once you already have most of the data - so do not
     # use what you have extracted until the reader is at `eof?`
     #
-    # @param anomalies[#<<, nil] receives an {Anomaly} if there is excess data after the end of the deflated data
+    # @param anomalies[#<<, nil] receives the {Anomaly} objects for what is odd about the data, but does not raise
     # @return [StoredReader,InflatingReader] the reader for the data
     def extractor_from(from_io, anomalies: nil)
-      raise UnsupportedFeature, "The entry is encrypted" if (gp_flags & 0x0001) == 0x0001
+      raise UnsupportedFeature, "The entry is encrypted" if encrypted?
 
       from_io.seek(compressed_data_offset, IO::SEEK_SET)
       case storage_mode
       when 8
-        InflatingReader.new(from_io, self, validation: validation, report: AnomalyReport.new(anomalies))
+        InflatingReader.new(from_io, self, AnomalyDetector.new(validation, anomalies))
       when 0
-        StoredReader.new(from_io, self, validation: validation)
+        StoredReader.new(from_io, self, AnomalyDetector.new(validation, anomalies))
       else
         raise UnsupportedFeature, "Unsupported storage mode for reading - %<storage_mode>d" %
           {storage_mode: storage_mode}
       end
-    end
-
-    # Gets called by the readers for the compressed data once they are done
-    #
-    # @api private
-    def verify_crc32!(actual_crc32)
-      return if actual_crc32 == crc32
-      raise SuspiciousArchive.new("The CRC32 of the extracted data is 0x%08X, but the archive says it should be 0x%08X. " \
-        "The data is either damaged, or has been tampered with." % [actual_crc32, crc32], check: :crc32, entry: self)
     end
 
     # Tells whether the entry is a symbolic link. The contents of such an entry is the path the link points to.
@@ -324,6 +319,12 @@ class ZipKit::FileReader
       (gp_flags & 0x0008) == 0x0008
     end
 
+    # Tells whether the entry is encrypted (this is defined
+    # by bit 0 in the GP flags). We can't extract those.
+    def encrypted?
+      (gp_flags & 0x0001) == 0x0001
+    end
+
     # Sets the offset at which the compressed data for this file starts in the ZIP.
     # By default, the value will be set by the Reader for you. If you use delayed
     # reading, you need to set it by using the `get_compressed_data_offset` on the Reader:
@@ -372,16 +373,15 @@ class ZipKit::FileReader
   # @param validate[Boolean, Hash] which safety checks to perform. `true` performs all of them, `false` none,
   #   and a Hash adjusts them one by one, like `{filename_encoding: false, max_compression_ratio: 500}`. See {Validation}
   # @param anomalies[#<<, nil] receives an {Anomaly} for everything which is odd about the archive, but does not
-  #   prevent us from reading it. At most 100 of every kind.
+  #   prevent us from reading it, and for what the disabled checks find. At most 100 of every kind.
   # @raise [SuspiciousArchive] if one of the safety checks fails
   # @return [Array<ZipEntry>] an array of entries within the ZIP being parsed
   def read_zip_structure(io:, read_local_headers: true, validate: true, anomalies: nil)
     validation = Validation.from(validate)
-    report = AnomalyReport.new(anomalies)
-    checks = StructureChecks.new(validation, report)
+    detector = AnomalyDetector.new(validation, anomalies)
 
     zip_file_size = io.size
-    eocd_offset = get_eocd_offset(io, zip_file_size, checks)
+    eocd_offset = get_eocd_offset(io, zip_file_size, detector)
 
     zip64_end_of_cdir_location = get_zip64_eocd_location(io, eocd_offset)
     num_files, cdir_location, cdir_size =
@@ -390,10 +390,6 @@ class ZipKit::FileReader
       else
         num_files_and_central_directory_offset(io, eocd_offset)
       end
-
-    if zip64_end_of_cdir_location
-      checks.compare_zip64_eocd(num_files_and_central_directory_offset(io, eocd_offset), [num_files, cdir_location, cdir_size])
-    end
 
     # The central directory has to end before the Zip64 EOCD record, or before the EOCD if there is none
     cdir_end = zip64_end_of_cdir_location || eocd_offset
@@ -405,8 +401,12 @@ class ZipKit::FileReader
       "Located the central directory start at %<location>d" %
         {location: cdir_location}
     end
-    checks.check_entry_count!(num_files, cdir_end - cdir_location)
-    checks.check_central_directory_size!([cdir_size, cdir_end - cdir_location].min)
+    detector.detect(AnomalyDetector::CENTRAL_DIRECTORY_LOCATION,
+      num_entries: num_files,
+      central_directory_space: cdir_end - cdir_location,
+      central_directory_size: [cdir_size, cdir_end - cdir_location].min,
+      standard_eocd_values: (num_files_and_central_directory_offset(io, eocd_offset) if zip64_end_of_cdir_location),
+      zip64_eocd_values: ([num_files, cdir_location, cdir_size] if zip64_end_of_cdir_location))
     seek(io, cdir_location)
 
     # Some archives misreport the central directory size (`zipinfo` says "reported length of central
@@ -438,15 +438,16 @@ class ZipKit::FileReader
     # leads to somewhere inside of the central directory we have just read, or to nothing in particular
     end_of_entries = cdir_location + central_directory_io.tell
     location_by_size = cdir_end - cdir_size
-    if location_by_size >= end_of_entries && central_directory_at?(io, location_by_size, cdir_end)
-      checks.flag_second_central_directory!(cdir_location, location_by_size)
-    end
+    second_cdir_location = location_by_size if location_by_size >= end_of_entries && central_directory_at?(io, location_by_size, cdir_end)
 
-    checks.check_end_of_central_directory(num_files, central_directory_io.read(4))
-    checks.check_entries!(entries, cdir_location)
-    EntryAttributeChecks.new(validation, report).check!(entries)
+    detector.detect(AnomalyDetector::CENTRAL_DIRECTORY,
+      num_entries: num_files,
+      central_directory_location: cdir_location,
+      second_central_directory_location: second_cdir_location,
+      following_signature: central_directory_io.read(4))
+    detector.detect(AnomalyDetector::ENTRIES, entries: entries, central_directory_location: cdir_location)
 
-    read_local_headers(entries, io, checks, cdir_location) if read_local_headers
+    read_local_headers(entries, io, detector, cdir_location) if read_local_headers
 
     entries.each { |e| e.validation = validation }
   end
@@ -472,13 +473,11 @@ class ZipKit::FileReader
   # recovered before hitting EOF
   def read_zip_straight_ahead(io:, validate: true, anomalies: nil)
     validation = Validation.from(validate)
-    report = AnomalyReport.new(anomalies)
-    checks = StructureChecks.new(validation, report)
+    detector = AnomalyDetector.new(validation, anomalies)
 
-    entries = recover_entries(io, checks)
-    checks.check_declared_sizes!(entries)
-    checks.check_expansion!(entries)
-    EntryAttributeChecks.new(validation, report).check!(entries)
+    entries = recover_entries(io, detector)
+    # We have found these entries by going from one to the next, so they can't overlap
+    detector.detect(AnomalyDetector::ENTRIES - [Anomaly::OverlappingEntries], entries: entries)
     entries.each { |e| e.validation = validation }
   end
 
@@ -601,7 +600,7 @@ class ZipKit::FileReader
 
   private
 
-  def recover_entries(io, checks)
+  def recover_entries(io, detector)
     entries = []
     loop do
       cur_offset = io.tell
@@ -612,7 +611,7 @@ class ZipKit::FileReader
                                   cannot be found"
       end
       entries << entry
-      checks.check_max_entries!(entries.length)
+      detector.detect([Anomaly::TooManyEntries], num_entries: entries.length)
       next_local_header_offset = entry.compressed_data_offset + entry.compressed_size
       log do
         "Recovered a local file file header at offset %<cur_offset>d, seeking to the next at %<header_offset>d" %
@@ -631,17 +630,25 @@ class ZipKit::FileReader
     entries
   end
 
-  def read_local_headers(entries, io, checks, cdir_location)
-    checks.check_positions!(entries, cdir_location) do |entry|
+  def read_local_headers(entries, io, detector, cdir_location)
+    # In the order they are in the archive, so that we can stop at the first overlap instead of reading
+    # up to 128 KB of filename and extra field for every one of the overlapping entries
+    preceding = nil
+    entries.sort_by(&:local_file_header_offset).each do |entry|
       log do
         "Reading the local header for entry %<filename>s at offset %<offset>d" %
           {filename: entry.filename, offset: entry.local_file_header_offset}
       end
       seek(io, entry.local_file_header_offset)
-      entry_from_local_header = read_local_file_header(io: io)
-      checks.compare_local_header(entry, entry_from_local_header)
-      entry.compressed_data_offset = entry_from_local_header.compressed_data_offset
-      entry.compressed_data_offset + entry.compressed_size
+      local_header = read_local_file_header(io: io)
+      entry.compressed_data_offset = local_header.compressed_data_offset
+
+      detector.detect(AnomalyDetector::LOCAL_HEADER,
+        entry: entry,
+        local_header: local_header,
+        entries: [preceding, entry].compact,
+        central_directory_location: cdir_location)
+      preceding = entry
     end
   end
 
@@ -790,7 +797,7 @@ class ZipKit::FileReader
     end
   end
 
-  def get_eocd_offset(file_io, zip_file_size, checks)
+  def get_eocd_offset(file_io, zip_file_size, detector)
     # Start reading from the _comment_ of the zip file (from the very end).
     # The maximum size of the comment is 0xFFFF (what fits in 2 bytes)
     implied_position_of_eocd_record = zip_file_size - MAX_END_OF_CENTRAL_DIRECTORY_RECORD_SIZE
@@ -804,7 +811,7 @@ class ZipKit::FileReader
     eocd_offsets = locate_eocd_signatures(str_containing_eocd_record).map { |idx| implied_position_of_eocd_record + idx }
     raise MissingEOCD if eocd_offsets.empty?
 
-    eocd_offset = pick_eocd_offset(file_io, eocd_offsets, checks)
+    eocd_offset = pick_eocd_offset(file_io, eocd_offsets, detector)
     log do
       "Found EOCD signature at offset %<offset>d" % {offset: eocd_offset}
     end
@@ -814,12 +821,12 @@ class ZipKit::FileReader
 
   # An archive stored inside of this one has an EOCD record too, and if its comment size happens to match we will
   # find that one first. But its offsets count from the start of the inner archive, so it leads nowhere.
-  def pick_eocd_offset(io, eocd_offsets, checks)
+  def pick_eocd_offset(io, eocd_offsets, detector)
     return eocd_offsets.first if eocd_offsets.one?
 
     # There can be thousands of these in a crafted archive, and checking them takes reads
     usable = eocd_offsets.first(MAX_EOCD_CANDIDATES).select { |offset| eocd_leads_to_central_directory?(io, offset) }
-    checks.check_eocd_candidates!(eocd_offsets, usable)
+    detector.detect(AnomalyDetector::END_OF_ARCHIVE, eocd_offsets: eocd_offsets, usable_eocd_offsets: usable)
     usable.first || eocd_offsets.first
   end
 

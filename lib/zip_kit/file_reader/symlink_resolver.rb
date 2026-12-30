@@ -125,13 +125,10 @@ class ZipKit::FileReader::SymlinkResolver
   end
 
   def quote(path)
-    return path.b.inspect if path.bytesize <= 128
-    "#{path.b.byteslice(0, 128).inspect}... (#{path.bytesize} bytes)"
+    ZipKit::FileReader::Anomaly.quote(path)
   end
 
   def unsafe!(entry, problem)
-    raise ZipKit::FileReader::UnsafeSymlink.new("The symlink #{quote(entry.filename)} #{problem}. Symlinks which do not lead to a file or directory " \
-      "in the same archive are used to overwrite files outside of the directory the archive gets unpacked to, or to get " \
-      "access to private files on the machine which unpacks it.", entry: entry)
+    raise ZipKit::FileReader::UnsafeSymlink.new(ZipKit::FileReader::Anomaly::UnsafeSymlink.for(entry, problem))
   end
 end

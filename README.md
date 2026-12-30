@@ -290,7 +290,10 @@ reading it do not raise. To find out about them, pass anything which responds to
 anomalies = []
 entries = ZipKit::FileReader.read_zip_structure(io: file, anomalies: anomalies)
 anomalies.each { |anomaly| logger.info(anomaly.message) }
+anomalies.grep(ZipKit::FileReader::Anomaly::LocalHeaderMismatch).map(&:entry)
 ```
+
+This includes everything the checks you have turned off would have raised for.
 
 Symlinks get read like all the other entries, so check before you extract. If you want to recreate them, the `SymlinkResolver`
 tells where they lead and raises `UnsafeSymlink` if that is not a file or a directory in the same archive:
