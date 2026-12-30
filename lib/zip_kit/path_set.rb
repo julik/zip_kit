@@ -68,6 +68,7 @@ class ZipKit::PathSet
   def initialize
     @known_directories = Set.new
     @known_files = Set.new
+    @folded_paths = Set.new
   end
 
   # Adds a directory path to the set of known paths, including
@@ -113,6 +114,7 @@ class ZipKit::PathSet
 
     # ...and then the file itself
     @known_files << file_path
+    @folded_paths << fold(file_path)
   end
 
   # Tells whether a specific full path is already known to the PathSet.
@@ -124,11 +126,21 @@ class ZipKit::PathSet
     @known_files.include?(path_in_archive) || @known_directories.include?(path_in_archive)
   end
 
+  # Tells whether adding the path would clobber a known one on macOS and Windows, where `Readme` and `README`
+  # are the same file. Different Unicode normalizations of a path are treated as the same too.
+  #
+  # @param path_in_archive[String] the path to check for inclusion
+  # @return [Boolean]
+  def include_ignoring_case?(path_in_archive)
+    @folded_paths.include?(fold(path_in_archive))
+  end
+
   # Clears the contained sets
   # @return [void]
   def clear
     @known_files.clear
     @known_directories.clear
+    @folded_paths.clear
   end
 
   # Adds the directory or file path to the path set
@@ -154,8 +166,18 @@ class ZipKit::PathSet
         end
         raise DirectoryClobbersFile.new(message, path: added_path, conflicting_path: parent_directory_path)
       end
-      @known_directories << parent_directory_path
+      @folded_paths << fold(parent_directory_path) if @known_directories.add?(parent_directory_path)
     end
+  end
+
+  def fold(path)
+    return path.downcase if path.ascii_only?
+    utf8_path = path.dup.force_encoding(Encoding::UTF_8)
+    # There is no telling what the letters are if it is not UTF-8
+    return path.b unless utf8_path.valid_encoding?
+    # Turns "e" with an accent into "é". `unicode_normalize` covers a few more characters, but it
+    # does not work in Ractors, see https://bugs.ruby-lang.org/issues/22293
+    utf8_path.encode(Encoding::UTF_8, Encoding::UTF8_MAC).downcase(:fold)
   end
 
   def non_empty_path_components(path)

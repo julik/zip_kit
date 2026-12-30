@@ -157,8 +157,9 @@ class ZipKit::Streamer
   # @param writer[ZipKit::ZipWriter] the object to be used as the writer.
   #    Defaults to an instance of ZipKit::ZipWriter, normally you won't need to override it
   # @param auto_rename_duplicate_filenames[Boolean] whether duplicate filenames, when encountered,
-  #    should be suffixed with (1), (2) etc. Default value is `false` - if
-  #    dupliate names are used an exception will be raised
+  #    should be suffixed with (1), (2) etc. Filenames which only differ by case or Unicode normalization
+  #    are duplicates as well, since they overwrite each other on macOS and Windows. Default value is `false` -
+  #    if duplicate names are used an exception will be raised, but only if they are exactly the same
   # @param ocf[Boolean] whether the archive must be an OCF container (EPUB) or an OpenDocument package.
   #    When set, the first entry must be a stored `mimetype` file without a data descriptor - use
   #    {#write_mimetype_file} for it - and {OCFViolation} gets raised otherwise. That entry will be

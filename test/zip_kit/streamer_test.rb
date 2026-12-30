@@ -477,6 +477,50 @@ class StreamerTest < TestCase
     ], seen_filenames
   end
 
+  def filenames_after_adding(*filenames, **options)
+    out = StringIO.new
+    ZipKit::Streamer.open(out, **options) do |zip|
+      filenames.each do |filename|
+        next zip.add_empty_directory(dirname: filename.chomp("/")) if filename.end_with?("/")
+        zip.write_stored_file(filename) { |sink| sink << "a" }
+      end
+    end
+    ZipKit::FileReader.read_zip_structure(io: out).map { |entry| entry.filename.dup.force_encoding(Encoding::UTF_8) }
+  end
+
+  test "renames files which would overwrite each other on a case-insensitive filesystem" do
+    {
+      ["README", "readme", "ReadMe"] => ["README", "readme (1)", "ReadMe (2)"],
+      ["a.txt", "A (1).txt", "A.txt"] => ["a.txt", "A (1).txt", "A (2).txt"],
+      ["Docs/a.txt", "docs/A.txt", "docs/b.txt"] => ["Docs/a.txt", "docs/A (1).txt", "docs/b.txt"],
+      ["BIN/sh", "bin"] => ["BIN/sh", "bin (1)"],
+      ["Docs/", "docs/"] => ["Docs/", "docs/"],
+      ["\u00C9.txt", "e\u0301.txt"] => ["\u00C9.txt", "e\u0301 (1).txt"],
+      ["Stra\u00DFe", "STRASSE"] => ["Stra\u00DFe", "STRASSE (1)"]
+    }.each do |filenames, expected|
+      assert_equal expected, filenames_after_adding(*filenames, auto_rename_duplicate_filenames: true)
+    end
+  end
+
+  test "keeps filenames which only differ by case if automatic deduping is off" do
+    assert_equal ["README", "readme"], filenames_after_adding("README", "readme")
+  end
+
+  test "does not guess at the case of filenames which are not UTF-8" do
+    filenames = ["\xC9.txt".b, "\xE9.txt".b, "\xE9.txt".b]
+    renamed = filenames_after_adding(*filenames, auto_rename_duplicate_filenames: true)
+    assert_equal ["\xC9.txt".b, "\xE9.txt".b, "\xE9 (1).txt".b], renamed.map(&:b)
+  end
+
+  test "can reuse the filename of a rolled back entry with different case" do
+    out = StringIO.new
+    ZipKit::Streamer.open(out, auto_rename_duplicate_filenames: true) do |zip|
+      assert_raises(RuntimeError) { zip.write_stored_file("README") { raise "Oops" } }
+      zip.write_stored_file("readme") { |sink| sink << "a" }
+    end
+    assert_equal ["readme"], ZipKit::FileReader.read_zip_structure(io: out).map(&:filename)
+  end
+
   test "raises when a file would clobber a directory or vice versa (without automatic deduping)" do
     assert_raises(ZipKit::PathSet::Conflict) {
       zip_streamer = ZipKit::Streamer.new(StringIO.new, auto_rename_duplicate_filenames: false)

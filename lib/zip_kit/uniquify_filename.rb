@@ -8,10 +8,12 @@ module ZipKit::UniquifyFilename
   # in `while_included_in` object
   #
   # @param path[String] the path to make unique
-  # @param while_included_in[#include?] an object that stores the list of already used paths
+  # @param while_included_in[#include?] an object that stores the list of already used paths. If it responds to
+  #    `include_ignoring_case?` (like {ZipKit::PathSet} does) "Readme.txt" is a duplicate of "README.txt" too
   # @return [String] the path as is, or with the suffix required to make it unique
   def self.call(path, while_included_in)
-    return path unless while_included_in.include?(path)
+    check = while_included_in.respond_to?(:include_ignoring_case?) ? :include_ignoring_case? : :include?
+    return path unless while_included_in.public_send(check, path)
 
     # we add (1), (2), (n) at the end of a filename before the filename extension,
     # but only if there is a duplicate
@@ -32,7 +34,7 @@ module ZipKit::UniquifyFilename
         "#{fn_last_part} (#{duplicate_counter})"
       end
       new_path = (parts + [fn_last_part, ext]).compact.join(".")
-      return new_path unless while_included_in.include?(new_path)
+      return new_path unless while_included_in.public_send(check, new_path)
       duplicate_counter += 1
     end
   end

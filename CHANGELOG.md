@@ -1,5 +1,7 @@
 ## Unreleased
 
+* Make `auto_rename_duplicate_filenames: true` ignore case and Unicode normalization. After `README.txt` a `readme.txt` now becomes `readme (1).txt`, as otherwise one would overwrite the other when unpacked on macOS or Windows. Without automatic renaming nothing changes.
+
 ## 6.5.1
 
 * Make `FileReader` extract highly compressible deflated entries in full. The reader stopped once it had read all of the compressed data, but zlib can still have output pending at that point - so the last part of the entry went missing and `extract` returned `nil` without `eof?` ever becoming `true`. For an entry of 16500 zero bytes that was all of it. Nothing was raised, so if you have extracted such entries by calling `extract` until it returns `nil`, compare the size of what you have got with `uncompressed_size`. (#50)
