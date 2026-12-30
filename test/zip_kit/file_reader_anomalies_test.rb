@@ -60,6 +60,23 @@ class FileReaderAnomaliesTest < TestCase
     end
   end
 
+  context "IncompleteRecovery" do
+    test "permits to stop at the central directory, or at the EOCD if there are no entries" do
+      ["PK\x01\x02", "PK\x06\x06", "PK\x05\x06"].each do |signature|
+        refute_detects Anomaly::IncompleteRecovery, entries: [], stopped_at: 0, following_signature: signature.b
+      end
+    end
+
+    test "names the last entry, if there is one" do
+      last = entry("b.txt")
+      anomaly = assert_detects Anomaly::IncompleteRecovery, /at offset 90. The entry "b.txt" .+ likely incomplete/, entries: [entry, last], stopped_at: 90, following_signature: "abcd"
+      assert_same last, anomaly.entry
+      [nil, "PK"].each do |bytes|
+        assert_detects Anomaly::IncompleteRecovery, /at offset 0. There can be more/, entries: [], stopped_at: 0, following_signature: bytes
+      end
+    end
+  end
+
   context "Zip64EOCDMismatch" do
     test "yields one anomaly per field, and ignores the overflow values" do
       anomalies = Anomaly::Zip64EOCDMismatch.detect_all(standard_eocd_values: [1, 2, 3], zip64_eocd_values: [1, 20, 30])

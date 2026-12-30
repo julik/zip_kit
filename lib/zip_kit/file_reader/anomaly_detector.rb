@@ -45,6 +45,12 @@ class ZipKit::FileReader::AnomalyDetector
     Anomaly::SimilarFilenames
   ].freeze
 
+  # When reading straight ahead. We have found these entries by going from one to the next, so they can't overlap
+  RECOVERED_ENTRIES = [
+    Anomaly::IncompleteRecovery,
+    *(ENTRIES - [Anomaly::OverlappingEntries])
+  ].freeze
+
   LOCAL_HEADER = [
     Anomaly::LocalHeaderMismatch,
     Anomaly::OverlappingEntries
@@ -67,7 +73,9 @@ class ZipKit::FileReader::AnomalyDetector
 
   # @param validation[ZipKit::FileReader::Validation] tells which anomalies raise
   # @param destination[#<<, nil] where to send the ones which do not
-  def initialize(validation, destination = nil)
+  # @param only_report[Array<Class>] the ones which do not raise regardless of the validation
+  def initialize(validation, destination = nil, only_report: [])
+    @only_report = only_report
     @validation = validation
     @destination = destination
     @reported = Hash.new { |h, anomaly_class| h[anomaly_class] = [] }
@@ -99,7 +107,7 @@ class ZipKit::FileReader::AnomalyDetector
   private
 
   def raises?(anomaly_class)
-    !anomaly_class.option.nil? && @validation.enabled?(anomaly_class.option)
+    !anomaly_class.option.nil? && !@only_report.include?(anomaly_class) && @validation.enabled?(anomaly_class.option)
   end
 
   def report(anomaly)

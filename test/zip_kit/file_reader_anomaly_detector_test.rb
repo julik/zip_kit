@@ -56,6 +56,12 @@ class FileReaderAnomalyDetectorTest < TestCase
     assert_equal 2, anomalies.length
   end
 
+  test "can be told to only report some of the anomalies" do
+    detector = Detector.new(Validation.new, anomalies = [], only_report: [Harmful])
+    detector.detect([Harmful], entries: [Object.new])
+    assert_equal [Harmful], anomalies.map(&:class)
+  end
+
   test "passes the limits on" do
     error = assert_raises(ZipKit::FileReader::SuspiciousArchive) do
       Detector.new(Validation.new(max_entries: 5)).detect([Anomaly::TooManyEntries], num_entries: 6)

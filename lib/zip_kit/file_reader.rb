@@ -471,18 +471,22 @@ class ZipKit::FileReader
   # @param io[#tell, #read, #seek] the IO-ish object to read the local file
   # headers from
   # @param validate[Boolean, Hash] which safety checks to perform, see {#read_zip_structure}. The checks
-  # which need the central directory do not get performed.
+  # which need the central directory do not get performed. Several entries with the same path get reported but do not
+  # raise: if writing a file failed and got retried ({ZipKit::Streamer#rollback!}) both attempts are going to be there,
+  # and only the central directory knows which one is good.
   # @param anomalies[#<<, nil] receives an {Anomaly} for everything odd, see {#read_zip_structure}
   # @raise [SuspiciousArchive] if one of the safety checks fails
   # @return [Array<ZipEntry>] an array of entries that could be
   # recovered before hitting EOF
   def read_zip_straight_ahead(io:, validate: true, anomalies: nil)
     validation = Validation.from(validate)
-    detector = AnomalyDetector.new(validation, anomalies)
+    detector = AnomalyDetector.new(validation, anomalies, only_report: [Anomaly::ConflictingPaths])
 
-    entries = recover_entries(io, detector)
-    # We have found these entries by going from one to the next, so they can't overlap
-    detector.detect(AnomalyDetector::ENTRIES - [Anomaly::OverlappingEntries], entries: entries)
+    entries, stopped_at = recover_entries(io, detector)
+    detector.detect(AnomalyDetector::RECOVERED_ENTRIES,
+      entries: entries,
+      stopped_at: stopped_at,
+      following_signature: read_signature_at(io, stopped_at))
     entries.each { |e| e.validation = validation }
   end
 
@@ -607,6 +611,7 @@ class ZipKit::FileReader
 
   def recover_entries(io, detector)
     entries = []
+    next_local_header_offset = io.tell
     loop do
       cur_offset = io.tell
       entry = read_local_file_header(io: io)
@@ -624,7 +629,6 @@ class ZipKit::FileReader
       end
       seek(io, next_local_header_offset) # Seek to the next entry, and raise if seek is impossible
     end
-    entries
   rescue SuspiciousArchive
     raise
   rescue ReadError, RangeError # RangeError is raised if offset exceeds int32/int64 range
@@ -632,7 +636,14 @@ class ZipKit::FileReader
       "Got a read/seek error after reaching %<cur_offset>d, no more entries can be recovered" %
         {cur_offset: cur_offset}
     end
-    entries
+    [entries, next_local_header_offset]
+  end
+
+  def read_signature_at(io, offset)
+    io.seek(offset, IO::SEEK_SET)
+    io.read(4)
+  rescue ReadError, RangeError, SystemCallError
+    nil # The size of a damaged entry can lead to an offset which can't exist
   end
 
   def read_local_headers(entries, io, detector, cdir_location)

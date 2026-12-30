@@ -22,7 +22,8 @@
 # * `filename_encoding` - filenames must be ASCII or valid UTF-8, whether they are flagged as UTF-8 or not (archives
 #    made on macOS do not have the flag). Turn this off to accept archives which use legacy encodings, the
 #    `path_traversal` and `paths` checks still apply to those
-# * `duplicate_paths` - no two entries may unpack to the same path, or need a file to be a directory
+# * `duplicate_paths` - no two entries may unpack to the same path, or need a file to be a directory. Does not raise when
+#    reading straight ahead, since that also finds the entries which have been removed from the central directory
 #
 # All of these are about things which can harm the reader, or the code which extracts the files. If something is
 # odd but harmless to us it gets reported as an {ZipKit::FileReader::Anomaly} instead - and so does everything a disabled check finds.
