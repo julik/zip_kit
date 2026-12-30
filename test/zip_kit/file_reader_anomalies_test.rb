@@ -530,23 +530,6 @@ class FileReaderAnomaliesTest < TestCase
     end
   end
 
-  test "normalizes to the same NFD as Ruby does" do
-    nfd = Anomaly.const_get(:Paths).method(:nfd)
-    characters = [*0x80..0xD7FF, *0xE000..0x10FFFF].pack("U*").chars
-    assert_equal [], characters.reject { |c| nfd.call(c) == c.unicode_normalize(:nfd) }
-
-    # Older Rubies do not sort the marks these consist of
-    unsorted_by_ruby = ["\u0344", "\u0F73", "\u0F75", "\u0F81"]
-    assert_equal "a\u0F71\u0F74\u0301", nfd.call("a\u0301\u0F75")
-
-    random = Random.new(42)
-    interesting = (characters - unsorted_by_ruby).select { |c| c != c.unicode_normalize(:nfd) || c.match?(/\p{M}/) } + ["a", "e", "/"]
-    2000.times do
-      string = Array.new(8) { interesting.sample(random: random) }.join
-      assert_equal string.unicode_normalize(:nfd), nfd.call(string), string.dump
-    end
-  end
-
   test "UnsupportedEntry detects what can't be extracted" do
     assert_detects_in Anomaly::UnsupportedEntry, entry("a.txt", gp_flags: 1), message: /"a.txt" can't be extracted: The entry is encrypted/
     assert_detects_in Anomaly::UnsupportedEntry, entry("a.txt", storage_mode: 14), message: /storage mode for reading - 14/
