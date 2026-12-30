@@ -29,6 +29,8 @@ class RactorTest < TestCase
           zip.write_deflated_file("deflated-#{n}.txt") { |w| File.open(text_path, "rb") { |f| IO.copy_stream(f, w) } }
           zip.write_stored_file("stored-#{n}.bin") { |w| w << ("x" * 1024) }
           zip.write_stored_file("stored-#{n}.bin") { |w| w << ("y" * 1024) }
+          zip.write_stored_file("caf\u00E9.txt") { |w| w << "z" }
+          zip.write_stored_file("CAFE\u0301.txt") { |w| w << "z" }
           zip.add_empty_directory(dirname: "dir-#{n}")
 
           begin
@@ -56,9 +58,11 @@ class RactorTest < TestCase
         "deflated-#{n}.txt",
         "stored-#{n}.bin",
         "stored-#{n} (1).bin",
+        "caf\u00E9.txt",
+        "CAFE\u0301 (1).txt",
         "dir-#{n}/",
         "manual-#{n}.txt"
-      ], entries.map(&:filename)
+      ], entries.map { |e| e.filename.dup.force_encoding(Encoding::UTF_8) }
       extracted = entries.find { |e| e.filename == "deflated-#{n}.txt" }.extractor_from(StringIO.new(bytes)).extract
       assert_equal File.binread(war_and_peace_path), extracted
       extracted = entries.find { |e| e.filename == "manual-#{n}.txt" }.extractor_from(StringIO.new(bytes)).extract
