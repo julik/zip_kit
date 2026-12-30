@@ -64,9 +64,8 @@ class FileReaderEntryAttributesTest < TestCase
     end
   end
 
-  context "paths" do
+  context "path traversal" do
     {
-      "" => /empty filename/,
       "/" => /absolute path/,
       "/etc/passwd" => /absolute path/,
       "\\Windows\\evil.dll" => /absolute path/,
@@ -76,19 +75,69 @@ class FileReaderEntryAttributesTest < TestCase
       "C:\\evil.dll" => /drive letter/,
       "~/.ssh/authorized_keys" => /home directory/,
       "~root/.ssh/authorized_keys" => /home directory/,
-      "dir\\file.txt" => /backslash/,
       "../f" => /path traversal/,
       ".." => /path traversal/,
       "a/../f" => /path traversal/,
       "a/.." => /path traversal/,
       "a/../" => /path traversal/,
+      "a\\..\\..\\f" => /path traversal/,
+      "a/..\\f" => /path traversal/,
+      ".. /f" => /trailing dots and spaces/,
+      "a/.../f" => /trailing dots and spaces/,
+      "%2e%2e/f" => /turns into "\.\.\/f"/,
+      "a/.%2E/f" => /turns into/,
+      "..%2ff" => /turns into/,
+      "a%5c..%5C..%5cf" => /turns into/,
+      "%252e%25252e%252ff" => /turns into/,
+      "%2fetc/passwd" => /turns into "\/etc\/passwd"/,
+      "\uFF0E\uFF0E\uFF0Ff" => /turns into "\.\.\/f"/,
+      "a/\u2025/f" => /turns into/,
+      "\u2024./f" => /turns into/,
+      "\uFF0Fetc" => /turns into/,
+      "a\uFF3C..\uFF3Cf" => /turns into/
+    }.each do |filename, message|
+      test "rejects #{filename.dump}" do
+        # Whatever else is permitted, a traversal still is not
+        others_off = {paths: false, filename_encoding: false, duplicate_paths: false}
+        assert_suspicious :path_traversal, entry(filename), message: message
+        assert_suspicious :path_traversal, entry(filename), message: message, **others_off
+        assert_passes entry(filename), path_traversal: false, **others_off
+      end
+    end
+
+    test "permits filenames which merely contain dots, percent signs and compatibility characters" do
+      [
+        "a..b", "..a/f", "a/b..", "...a", "100%.txt", "a%20b", "a%2eb", "a%2fb", "%2e", "%2e%2ea", "\u2026and more.txt",
+        "\uFF21\uFF0F\uFF22.txt", "\uFF0Egit", "caf\u00E9%"
+      ].each { |filename| assert_passes entry(filename) }
+    end
+
+    test "rejects entries which get written through a symlink" do
+      link = entry("dir/link", mode: 0o120777)
+      ["dir/link/f", "dir/link/a/b/f", "dir/link", "dir/LINK/f", "DIR/Link", "dir/link/"].each do |filename|
+        through = entry(filename)
+        others = [entry("dir/link!"), entry("dir/link-a/f"), entry("dir/linka"), entry("dir/a")]
+        assert_suspicious :path_traversal, through, link, *others, offender: through, message: /_through_ the symbolic link "dir\/link"/
+        assert_suspicious :path_traversal, link, *others, through, duplicate_paths: false
+        assert_passes link, through, path_traversal: false, duplicate_paths: false
+      end
+      assert_suspicious :path_traversal, entry("\u00E9", mode: 0o120777), entry("e\u0301/f")
+    end
+
+    test "permits entries next to symlinks" do
+      assert_passes entry("a/link", mode: 0o120777), entry("a/link2/f"), entry("a/linked"), entry("a/link.txt"), entry("link/f"), entry("b", mode: 0o120777)
+    end
+  end
+
+  context "paths" do
+    {
+      "" => /empty filename/,
+      "dir\\file.txt" => /backslash/,
       "." => /"\." path component/,
       "./" => /"\." path component/,
       "a/./f" => /"\." path component/,
       "a//f" => /empty path component/,
       "a//" => /empty path component/,
-      ".. /f" => /trailing dots and spaces/,
-      "a/.../f" => /trailing dots and spaces/,
       "a\0b" => /NUL byte/,
       "a\tb" => /0x09/,
       "a\x7Fb" => /0x7F/
@@ -102,7 +151,7 @@ class FileReaderEntryAttributesTest < TestCase
     test "permits UTF-8 filenames without the flag, unless they are dangerous" do
       assert_passes entry("\u00E9.txt"), entry("\u65E5\u672C/\u8A9E.txt")
       ["../\u00E9", "/\u00E9", "\u00E9/../../f", "\u00E9\\f", "\u00E9\u202Efdp.exe", "\u00E9\u0085"].each do |filename|
-        assert_suspicious :paths, entry(filename)
+        assert_raises(ZipKit::FileReader::SuspiciousArchive) { check!(entry(filename)) }
       end
     end
 
@@ -118,9 +167,10 @@ class FileReaderEntryAttributesTest < TestCase
     end
 
     test "still applies the other path checks to filenames in any encoding" do
-      ["../\u00E9.txt", "../\x82.txt", "/\u00E9.txt", "a\u202Eb\u00E9"].each do |filename|
-        assert_suspicious :paths, entry(filename), filename_encoding: false
+      ["../\u00E9.txt", "../\x82.txt", "/\u00E9.txt"].each do |filename|
+        assert_suspicious :path_traversal, entry(filename), filename_encoding: false
       end
+      assert_suspicious :paths, entry("a\u202Eb\u00E9"), filename_encoding: false
     end
 
     test "rejects Unicode control characters and text direction overrides" do
@@ -159,13 +209,13 @@ class FileReaderEntryAttributesTest < TestCase
     end
 
     test "truncates the filename in the message" do
-      error = assert_suspicious :paths, entry("/" + "a" * 65_534)
+      error = assert_suspicious :path_traversal, entry("/" + "a" * 65_534)
       assert_operator error.message.bytesize, :<, 1024
       assert_includes error.message, "(65535 bytes)"
     end
 
     test "truncates the path component in the message" do
-      error = assert_suspicious :paths, entry("." * 65_535)
+      error = assert_suspicious :path_traversal, entry("." * 65_535)
       assert_operator error.message.bytesize, :<, 1024
     end
 
@@ -201,10 +251,6 @@ class FileReaderEntryAttributesTest < TestCase
       assert_suspicious :duplicate_paths, entry("a"), entry("a/"), message: /one is a file/
     end
 
-    test "rejects a file written through a symlink" do
-      assert_suspicious :duplicate_paths, entry("link", mode: 0o120777), entry("link/f")
-    end
-
     test "permits the same directory listed more than once" do
       assert_passes entry("META-INF/"), entry("META-INF/a"), entry("META-INF/"), entry("META-INF/b")
     end
@@ -215,7 +261,7 @@ class FileReaderEntryAttributesTest < TestCase
 
     test "sees through different spellings when the paths check is disabled" do
       ["/a/b", "a//b", "./a/b", "a/x/../b", "a\\b", "../a/b"].each do |filename|
-        assert_suspicious :duplicate_paths, entry("a/b"), entry(filename), paths: false
+        assert_suspicious :duplicate_paths, entry("a/b"), entry(filename), paths: false, path_traversal: false
       end
     end
 

@@ -16,8 +16,13 @@ class ZipKit::FileReader::EntryAttributeChecks
   DRIVE_LETTER = /\A[A-Za-z]:/
   HOME_DIRECTORY = %r{\A~[^/]*/}
   CONTROL_CHARACTERS = /[\x00-\x1F\x7F]/
-  # Windows drops trailing dots and spaces, so there ".. " and "..." can turn into ".." or "."
-  DOT_COMPONENT = %r{(?:\A|/)(\.[. ]*)(?=/|\z)}
+  CURRENT_DIRECTORY_COMPONENT = %r{(?:\A|/)\.(?=/|\z)}
+  # Windows drops trailing dots and spaces, so there ".. " and "..." can turn into ".."
+  PARENT_COMPONENT = %r{(?:\A|[/\\])(\.[. ]+)(?=[/\\]|\z)}
+  # An absolute path, or one with a ".." component
+  OUTSIDE_PATH = %r{\A[/\\]|(?:\A|[/\\])\.\.(?:[/\\]|\z)}
+  # A dot, a slash and a backslash, including the ones which have been encoded more than once
+  PERCENT_ENCODED_SEPARATORS = /%(?:25)*(2e|2f|5c)/i
   # C1 controls, and the line and paragraph separators
   UNICODE_CONTROL_CHARACTERS = /[\u0080-\u009F\u2028\u2029]/
   # Only embeddings, overrides and isolates. The LRM, RLM and ALM marks do occur in honest
@@ -40,6 +45,7 @@ class ZipKit::FileReader::EntryAttributeChecks
   # @param report[ZipKit::FileReader::AnomalyReport] receives what is odd, but not dangerous
   def initialize(validation, report)
     @report = report
+    @check_path_traversal = validation.check?(:path_traversal)
     @check_paths = validation.check?(:paths)
     @check_filename_encoding = validation.check?(:filename_encoding)
     @check_duplicate_paths = validation.check?(:duplicate_paths)
@@ -50,11 +56,13 @@ class ZipKit::FileReader::EntryAttributeChecks
   # @return [nil]
   def check!(entries)
     entries.each do |entry|
+      check_path_traversal(entry) if @check_path_traversal
       check_path(entry) if @check_paths
       check_filename_encoding(entry) if @check_filename_encoding
       check_unicode_controls(entry) if @check_paths
       compare_type_with_filename(entry)
     end
+    check_writes_through_symlinks(entries) if @check_path_traversal
     check_duplicate_paths(entries) if @check_duplicate_paths
     report_similar_filenames(entries) if @report.wanted?
     nil
@@ -70,8 +78,7 @@ class ZipKit::FileReader::EntryAttributeChecks
     end
 
     check_control_characters(entry, name)
-    check_relative(entry, name)
-    check_components(entry, name)
+    check_separators(entry, name)
   end
 
   def check_control_characters(entry, name)
@@ -86,47 +93,100 @@ class ZipKit::FileReader::EntryAttributeChecks
       "Control characters can disguise a filename, forge lines in logs or in file listings, and send escape sequences to a terminal.")
   end
 
-  def check_relative(entry, name)
-    if name.start_with?("//", "\\\\")
-      suspicious!(:paths, entry, "The filename #{quote(entry)} is a network (UNC) path. Unpacking it on Windows could write " \
-        "to a server chosen by the attacker, and send that server the credentials of the current user.")
-    elsif name.start_with?("/", "\\")
-      suspicious!(:paths, entry, "The filename #{quote(entry)} is an absolute path. Unpacking it could write anywhere on " \
-        "the filesystem instead of the destination directory (\"Zip Slip\").")
-    elsif name.match?(DRIVE_LETTER)
-      suspicious!(:paths, entry, "The filename #{quote(entry)} starts with a drive letter. Unpacking it on Windows could write " \
-        "to that drive instead of the destination directory (\"Zip Slip\").")
-    elsif name.match?(HOME_DIRECTORY)
-      suspicious!(:paths, entry, "The filename #{quote(entry)} starts with a reference to a home directory. `File.expand_path` " \
-        "and shells replace it with an absolute path even when a destination directory is given, so unpacking it could overwrite " \
-        "files such as \"~/.ssh/authorized_keys\".")
-    elsif name.include?("\\")
+  def check_separators(entry, name)
+    if name.include?("\\")
       suspicious!(:paths, entry, "The filename #{quote(entry)} contains a backslash. It is a directory separator on Windows but " \
-        "a normal character elsewhere, which can hide a path traversal (\"..\\\\..\\\\\") from checks that only look for \"/\". " \
-        "The ZIP specification only permits forward slashes.")
+        "a normal character elsewhere, so the same entry ends up in different places. The ZIP specification only permits forward slashes.")
     end
-  end
 
-  def check_components(entry, name)
     if name.include?("//")
       suspicious!(:paths, entry, "The filename #{quote(entry)} has an empty path component. The same file can be " \
         "spelled in several ways like this, which defeats checks for duplicate and forbidden paths.")
     end
 
-    component = name[DOT_COMPONENT, 1]
-    case component
-    when nil
-      nil
-    when ".."
-      suspicious!(:paths, entry, "The filename #{quote(entry)} has a \"..\" path component (path traversal). Unpacking it could " \
-        "write outside of the destination directory and overwrite configuration, code or keys (\"Zip Slip\").")
-    when "."
+    if name.match?(CURRENT_DIRECTORY_COMPONENT)
       suspicious!(:paths, entry, "The filename #{quote(entry)} has a \".\" path component. The same file can be " \
         "spelled in several ways like this, which defeats checks for duplicate and forbidden paths.")
-    else
-      suspicious!(:paths, entry, "The filename #{quote(entry)} has the path component #{component.byteslice(0, MAX_QUOTED_BYTES).inspect}. " \
-        "Windows drops trailing dots and spaces, so this can become \"..\" after the path has been checked, and lead to a path traversal.")
     end
+  end
+
+  # Any way to end up outside of the directory the archive gets unpacked to
+  def check_path_traversal(entry)
+    name = entry.filename.b
+    check_relative(entry, name)
+    check_parent_components(entry, name)
+    check_disguised_traversal(entry, name)
+  end
+
+  def check_relative(entry, name)
+    if name.start_with?("//", "\\\\")
+      suspicious!(:path_traversal, entry, "The filename #{quote(entry)} is a network (UNC) path. Unpacking it on Windows could write " \
+        "to a server chosen by the attacker, and send that server the credentials of the current user.")
+    elsif name.start_with?("/", "\\")
+      suspicious!(:path_traversal, entry, "The filename #{quote(entry)} is an absolute path. Unpacking it could write anywhere on " \
+        "the filesystem instead of the destination directory (\"Zip Slip\").")
+    elsif name.match?(DRIVE_LETTER)
+      suspicious!(:path_traversal, entry, "The filename #{quote(entry)} starts with a drive letter. Unpacking it on Windows could write " \
+        "to that drive instead of the destination directory (\"Zip Slip\").")
+    elsif name.match?(HOME_DIRECTORY)
+      suspicious!(:path_traversal, entry, "The filename #{quote(entry)} starts with a reference to a home directory. `File.expand_path` " \
+        "and shells replace it with an absolute path even when a destination directory is given, so unpacking it could overwrite " \
+        "files such as \"~/.ssh/authorized_keys\".")
+    end
+  end
+
+  def check_parent_components(entry, name)
+    component = name[PARENT_COMPONENT, 1]
+    return unless component
+
+    if component == ".."
+      suspicious!(:path_traversal, entry, "The filename #{quote(entry)} has a \"..\" path component (path traversal). Unpacking it could " \
+        "write outside of the destination directory and overwrite configuration, code or keys (\"Zip Slip\").")
+    end
+    suspicious!(:path_traversal, entry, "The filename #{quote(entry)} has the path component #{component.byteslice(0, MAX_QUOTED_BYTES).inspect}. " \
+      "Windows drops trailing dots and spaces, so this can become \"..\" after the path has been checked, and lead to a path traversal.")
+  end
+
+  # Neither of these means anything to a filesystem, but there is no honest reason to have them in an archive - and
+  # filenames do get used in URLs, or normalized to compatibility characters
+  def check_disguised_traversal(entry, name)
+    return if name.ascii_only? && !name.include?("%")
+
+    revealed = name.gsub(PERCENT_ENCODED_SEPARATORS) { $1.hex.chr }
+    revealed.force_encoding(Encoding::UTF_8)
+    revealed = revealed.unicode_normalize(:nfkc) if !revealed.ascii_only? && revealed.valid_encoding?
+    revealed = revealed.b
+    return if revealed == name || !revealed.match?(OUTSIDE_PATH)
+
+    suspicious!(:path_traversal, entry, "The filename #{quote(entry)} turns into #{revealed.byteslice(0, MAX_QUOTED_BYTES).inspect} once it gets " \
+      "URL-decoded or its Unicode characters get normalized, and that leads outside of the destination directory. A path traversal " \
+      "is disguised like this to get past the checks done on the filename.")
+  end
+
+  # Writing to "link/f" writes to wherever "link" points, and so does writing to another entry called "link". On macOS and
+  # Windows "LINK/f" does the same.
+  def check_writes_through_symlinks(entries)
+    return if entries.none?(&:symlink?)
+
+    # Once sorted, everything which is inside of "link" comes right after it - see `check_duplicate_paths`
+    keys = entries.map { |entry| sortable_path(fold(entry.filename)) }
+    order = (0...entries.length).sort_by { |i| [keys[i], entries[i].symlink? ? 0 : 1] }
+    link_i = nil
+    order.each do |i|
+      if link_i && keys[i].start_with?(keys[link_i]) && [nil, 0].include?(keys[i].getbyte(keys[link_i].bytesize))
+        suspicious!(:path_traversal, entries[i], "The entry #{quote(entries[i])} would get written _through_ the symbolic link #{quote(entries[link_i])}. " \
+          "If the link points to \"/etc\", for example, this overwrites a file in \"/etc\" even though neither filename looks dangerous.")
+      end
+      link_i = i if entries[i].symlink?
+    end
+  end
+
+  # Gives the same String for filenames which macOS and Windows treat as the same
+  def fold(filename)
+    name = filename.dup.force_encoding(Encoding::UTF_8)
+    return name.b unless name.valid_encoding?
+    name = name.unicode_normalize(:nfc) unless name.ascii_only?
+    name.downcase(:fold)
   end
 
   def check_filename_encoding(entry)
@@ -184,8 +244,7 @@ class ZipKit::FileReader::EntryAttributeChecks
         @report.add(:invisible_characters, entry) { "The filename #{quote(entry)} contains characters which are not visible" }
       end
 
-      name = name.unicode_normalize(:nfc) unless name.ascii_only?
-      similar = (seen[name.downcase(:fold)] ||= entry)
+      similar = (seen[fold(name)] ||= entry)
       next if similar.filename.b == entry.filename.b
       @report.add(:similar_filenames, entry) do
         "The filenames #{quote(similar)} and #{quote(entry)} only differ in case or in how their characters are composed, " \

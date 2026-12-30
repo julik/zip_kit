@@ -380,7 +380,7 @@ class FileReaderValidationTest < TestCase
     test "refuses a path traversal" do
       evil = header_of(filename: "../a", compressed_size: 0, uncompressed_size: 0, storage_mode: 0)
       error = assert_raises(ZipKit::FileReader::SuspiciousArchive) { ZipKit::FileReader.read_zip_straight_ahead(io: evil) }
-      assert_equal :paths, error.check
+      assert_equal :path_traversal, error.check
     end
   end
 

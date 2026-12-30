@@ -15,10 +15,12 @@
 # * `crc32` - the extracted data must match the CRC32 in the archive
 # * `central_directory` - there must be just one central directory which leads to files in the archive, and it must
 #    have enough room for the declared number of entries. Archives stored inside of the archive do not count
-# * `paths` - filenames must be relative, without traversal, control characters or backslashes
+# * `path_traversal` - no entry may end up outside of the directory the archive gets unpacked to: no absolute
+#    paths, no drive letters, no "..", not even encoded or in lookalike characters, and no writing through a symlink
+# * `paths` - filenames may not be empty or have control characters, backslashes, or empty and "." path components
 # * `filename_encoding` - filenames must be ASCII or valid UTF-8, whether they are flagged as UTF-8 or not (archives
-#    made on macOS do not have the flag). Turn this off to accept archives which use legacy encodings, the `paths`
-#    check still applies to those
+#    made on macOS do not have the flag). Turn this off to accept archives which use legacy encodings, the
+#    `path_traversal` and `paths` checks still apply to those
 # * `duplicate_paths` - no two entries may unpack to the same path, or need a file to be a directory
 #
 # All of these are about things which can harm the reader, or the code which extracts the files. If something is
@@ -39,6 +41,7 @@ class ZipKit::FileReader::Validation
     sizes: true,
     crc32: true,
     central_directory: true,
+    path_traversal: true,
     paths: true,
     filename_encoding: true,
     duplicate_paths: true
