@@ -42,7 +42,7 @@ class FileReaderEntryAttributesTest < TestCase
   context "with the committed archives" do
     test "has an expectation for every archive, and an archive for every expectation" do
       on_disk = Dir.glob(File.join(EvilPathZips::DIRECTORY, "*.zip")).map { |path| File.basename(path, ".zip") }
-      assert_equal EvilPathZips::ARCHIVES.keys.sort, on_disk.sort
+      assert_equal (EvilPathZips::ARCHIVES.keys + EvilPathZips::SPECIAL_ENTRIES.keys).sort, on_disk.sort
     end
 
     EvilPathZips::ARCHIVES.each do |name, (expected_check, entries)|
@@ -189,8 +189,8 @@ class FileReaderEntryAttributesTest < TestCase
       assert_suspicious :duplicate_paths, entry("a"), entry("a/"), message: /one is a file/
     end
 
-    test "rejects a file written through a symlink even if symlinks are permitted" do
-      assert_suspicious :duplicate_paths, entry("link", mode: 0o120777), entry("link/f"), symlinks: false
+    test "rejects a file written through a symlink" do
+      assert_suspicious :duplicate_paths, entry("link", mode: 0o120777), entry("link/f")
     end
 
     test "permits the same directory listed more than once" do
@@ -221,32 +221,43 @@ class FileReaderEntryAttributesTest < TestCase
     end
   end
 
-  context "symlinks" do
-    test "rejects symlinks regardless of the host" do
-      [UNIX, MACOS, DOS].each do |host|
-        link = entry("link", mode: 0o120777, host: host)
-        assert_suspicious :symlinks, link, message: /written _through_ it/
-        assert_passes link, symlinks: false
+  context "entry types" do
+    EvilPathZips::SPECIAL_ENTRIES.each do |name, (predicate, entries)|
+      test "reads #{name}.zip and tells that the entry is #{predicate}" do
+        zip_str = File.binread(File.join(EvilPathZips::DIRECTORY, "#{name}.zip"))
+        assert_equal EvilPathZips.build(entries), zip_str, "the archive is out of date, run test/support/evil_path_zips.rb"
+        special_entry = ZipKit::FileReader.read_zip_structure(io: StringIO.new(zip_str)).last
+        assert_equal true, special_entry.public_send(predicate)
       end
     end
-  end
 
-  context "permissions" do
-    {
-      0o104755 => /setuid/,
-      0o102755 => /setgid/,
-      0o101755 => /sticky/,
-      0o106755 => /setuid, setgid permission bits/,
-      0o004755 => /setuid/,
-      0o010644 => /named pipe/,
-      0o020666 => /character device/,
-      0o060660 => /block device/,
-      0o140755 => /socket/
-    }.each do |mode, message|
-      test "rejects a file with the mode %06o" % mode do
-        assert_suspicious :permissions, entry("f", mode: mode), message: message
-        assert_passes entry("f", mode: mode), permissions: false
+    def assert_type(predicate, entry)
+      predicates = [:file?, :directory?, :symlink?, :special_file?]
+      assert_equal [predicate], predicates.select { |name| entry.public_send(name) }
+    end
+
+    test "are mutually exclusive" do
+      [UNIX, MACOS, DOS].each do |host|
+        assert_type :symlink?, entry("f", mode: 0o120777, host: host)
+        assert_type :symlink?, entry("f/", mode: 0o120777, host: host)
+        assert_type :file?, entry("f", mode: 0o100644, host: host)
+        assert_type :directory?, entry("d/", mode: 0o040755, host: host)
+        [0o010644, 0o020666, 0o060660, 0o140755].each { |mode| assert_type :special_file?, entry("f", mode: mode, host: host) }
       end
+      assert_type :file?, entry("f")
+      assert_type :directory?, entry("d/")
+    end
+
+    test "leave the special bits out of the permissions" do
+      e = entry("sh", mode: 0o106755)
+      assert_equal 0o755, e.unix_permissions
+      assert_predicate e, :special_permissions?
+
+      e = entry("sh", mode: 0o100640)
+      assert_equal 0o640, e.unix_permissions
+      refute_predicate e, :special_permissions?
+
+      assert_nil entry("sh").unix_permissions
     end
 
     test "permits but reports a file type which contradicts the trailing slash" do
@@ -266,8 +277,8 @@ class FileReaderEntryAttributesTest < TestCase
     end
 
     test "only believes the mode from other hosts if it has a file type" do
-      assert_passes entry("f", mode: 0o004755, host: DOS)
-      assert_suspicious :permissions, entry("f", mode: 0o104755, host: DOS)
+      refute_predicate entry("f", mode: 0o004755, host: DOS), :special_permissions?
+      assert_predicate entry("f", mode: 0o104755, host: DOS), :special_permissions?
     end
 
     test "permits entries without attributes" do
@@ -275,6 +286,8 @@ class FileReaderEntryAttributesTest < TestCase
       e.made_by = nil
       e.external_attrs = nil
       assert_passes e
+      assert_type :file?, e
+      assert_nil e.unix_permissions
     end
   end
 

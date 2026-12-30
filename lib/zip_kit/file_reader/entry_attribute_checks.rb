@@ -1,10 +1,7 @@
 # frozen_string_literal: true
 
 # Checks what the entries of an archive would do to the filesystem if they were unpacked: where they
-# would end up, whether they would overwrite one another, and what kind of filesystem object they
-# would create. It only looks at the filenames and attributes, and never reads from the archive.
-#
-# Entries recovered from local headers have no attributes, so only their filenames get checked.
+# would end up, and whether they would overwrite one another. It never reads from the archive.
 #
 # Some things are deliberately let through, because honest archives contain them:
 #
@@ -30,27 +27,6 @@ class ZipKit::FileReader::EntryAttributeChecks
 
   UTF8_FLAG = 0x0800
 
-  # 3 is Unix and 19 is macOS
-  UNIX_HOSTS = [3, 19].freeze
-
-  TYPE_MASK = 0o170000
-  TYPE_SYMLINK = 0o120000
-  TYPE_DIRECTORY = 0o040000
-  TYPE_FILE = 0o100000
-  SPECIAL_TYPES = {
-    0o010000 => "a named pipe (FIFO)",
-    0o020000 => "a character device",
-    0o060000 => "a block device",
-    0o140000 => "a socket"
-  }.freeze
-  KNOWN_TYPES = [TYPE_SYMLINK, TYPE_DIRECTORY, TYPE_FILE, *SPECIAL_TYPES.keys].freeze
-
-  SPECIAL_BITS = {
-    0o4000 => "setuid",
-    0o2000 => "setgid",
-    0o1000 => "sticky"
-  }.freeze
-
   private_constant(*constants(false))
 
   # @param validation[ZipKit::FileReader::Validation] tells which checks to perform
@@ -60,8 +36,6 @@ class ZipKit::FileReader::EntryAttributeChecks
     @check_paths = validation.check?(:paths)
     @check_filename_encoding = validation.check?(:filename_encoding)
     @check_duplicate_paths = validation.check?(:duplicate_paths)
-    @check_symlinks = validation.check?(:symlinks)
-    @check_permissions = validation.check?(:permissions)
   end
 
   # @param entries[Array<ZipKit::FileReader::ZipEntry>] all the entries of the archive
@@ -72,8 +46,6 @@ class ZipKit::FileReader::EntryAttributeChecks
       check_path(entry) if @check_paths
       check_filename_encoding(entry) if @check_filename_encoding
       check_unicode_controls(entry) if @check_paths
-      check_symlink(entry) if @check_symlinks
-      check_permissions(entry) if @check_permissions
       compare_type_with_filename(entry)
     end
     check_duplicate_paths(entries) if @check_duplicate_paths
@@ -182,41 +154,15 @@ class ZipKit::FileReader::EntryAttributeChecks
     end
   end
 
-  def check_symlink(entry)
-    return unless unix_mode(entry) & TYPE_MASK == TYPE_SYMLINK
-
-    suspicious!(:symlinks, entry, "The entry #{quote(entry)} is a symbolic link. A link can point outside of the destination " \
-      "directory, and a later entry can then be written _through_ it: if \"link\" points to \"/etc\", unpacking \"link/passwd\" " \
-      "overwrites \"/etc/passwd\" even though neither filename looks dangerous. A link can also expose a private file to " \
-      "whoever gets to read the unpacked files.")
-  end
-
-  def check_permissions(entry)
-    mode = unix_mode(entry)
-    type = mode & TYPE_MASK
-
-    if (description = SPECIAL_TYPES[type])
-      suspicious!(:permissions, entry, "The entry #{quote(entry)} is #{description} and not a file or a directory. Unpacked with " \
-        "sufficient privileges, a device gives direct access to disks or memory, and reading from a pipe or a socket can block forever.")
-    end
-
-    bits = SPECIAL_BITS.select { |bit, _name| mode & bit == bit }.values
-    if bits.any?
-      suspicious!(:permissions, entry, "The entry #{quote(entry)} has the #{bits.join(", ")} permission #{bits.one? ? "bit" : "bits"} " \
-        "set (mode #{"%04o" % (mode & 0o7777)}). An executable unpacked with setuid or setgid runs with the privileges of its owner or " \
-        "group instead of those of the user who starts it, which permits privilege escalation. The sticky bit changes who can delete " \
-        "files from a directory. An archive has no business setting any of these.")
-    end
-  end
-
   # We go by the filename
   def compare_type_with_filename(entry)
-    type = unix_mode(entry) & TYPE_MASK
-    named_as_directory = directory?(entry)
-    if type == TYPE_DIRECTORY && !named_as_directory
-      @report.add(:entry_type_mismatch, entry) { "The entry #{quote(entry)} is a directory according to its attributes, but its filename has no trailing slash" }
-    elsif type == TYPE_FILE && named_as_directory
-      @report.add(:entry_type_mismatch, entry) { "The entry #{quote(entry)} is a file according to its attributes, but its filename has a trailing slash" }
+    return unless entry.ambiguous_type?
+    @report.add(:entry_type_mismatch, entry) do
+      if directory?(entry)
+        "The entry #{quote(entry)} is a file according to its attributes, but its filename has a trailing slash"
+      else
+        "The entry #{quote(entry)} is a directory according to its attributes, but its filename has no trailing slash"
+      end
     end
   end
 
@@ -281,16 +227,6 @@ class ZipKit::FileReader::EntryAttributeChecks
 
   def utf8_flag?(entry)
     entry.gp_flags & UTF8_FLAG == UTF8_FLAG
-  end
-
-  # The upper half of the attributes is only defined to be the Unix mode for Unix-like hosts. But there are
-  # archivers which say they are on DOS and store it regardless (p7zip did), and there are programs which use it
-  # without looking at the host. So for the other hosts we believe the mode if it has a valid file type.
-  def unix_mode(entry)
-    mode = entry.external_attrs.to_i >> 16
-    host = entry.made_by.to_i >> 8
-    return mode if UNIX_HOSTS.include?(host) || KNOWN_TYPES.include?(mode & TYPE_MASK)
-    0
   end
 
   def suspicious!(check, entry, message)

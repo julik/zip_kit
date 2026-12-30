@@ -276,12 +276,11 @@ but it was designed for a specific purpose (highly-parallel unpacking of remotel
 as such it performs it's function quite well. Please beware of the security implications of using ZIP readers
 that have not been formally verified (ours hasn't been).
 
-By default the reader refuses archives which look like ZIP bombs, spoof their sizes, or contain unsafe paths, symlinks or
-special permissions. It raises `ZipKit::FileReader::SuspiciousArchive`
+By default the reader refuses archives which look like ZIP bombs, spoof their sizes, or contain unsafe paths. It raises `ZipKit::FileReader::SuspiciousArchive`
 with an explanation. If you need to read such archives you can turn off the checks one by one:
 
 ```ruby
-ZipKit::FileReader.read_zip_structure(io: file, validate: {symlinks: false, max_total_uncompressed_size: 5 * 1024**3})
+ZipKit::FileReader.read_zip_structure(io: file, validate: {filename_encoding: false, max_total_uncompressed_size: 5 * 1024**3})
 ```
 
 See `ZipKit::FileReader::Validation` for all the checks and limits. Things which are odd about an archive but do not affect
@@ -291,6 +290,17 @@ reading it do not raise. To find out about them, pass anything which responds to
 anomalies = []
 entries = ZipKit::FileReader.read_zip_structure(io: file, anomalies: anomalies)
 anomalies.each { |anomaly| logger.info(anomaly.message) }
+```
+
+Symlinks get read like all the other entries, so check before you extract. If you want to recreate them, the `SymlinkResolver`
+tells where they lead and raises `UnsafeSymlink` if that is not a file or a directory in the same archive:
+
+```ruby
+symlinks = ZipKit::FileReader::SymlinkResolver.new(entries: entries, io: file)
+entries.select(&:symlink?).each do |entry|
+  symlinks.realpath(entry) #=> "Versions/A/Resources"
+  entry.symlink_target_from(file) #=> "../Versions/Current/Resources", which is what you give to `File.symlink`
+end
 ```
 
 ## Contributing to zip_kit

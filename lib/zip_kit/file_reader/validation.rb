@@ -5,7 +5,7 @@
 #
 #     FileReader.read_zip_structure(io: f)                                         # everything on
 #     FileReader.read_zip_structure(io: f, validate: false)                        # everything off
-#     FileReader.read_zip_structure(io: f, validate: {symlinks: false})            # all but one
+#     FileReader.read_zip_structure(io: f, validate: {filename_encoding: false})   # all but one
 #     FileReader.read_zip_structure(io: f, validate: {max_compression_ratio: 900}) # a different limit
 #
 # ## Checks (`true` or `false`)
@@ -19,8 +19,6 @@
 #    made on macOS do not have the flag). Turn this off to accept archives which use legacy encodings, the `paths`
 #    check still applies to those
 # * `duplicate_paths` - no two entries may unpack to the same path, or need a file to be a directory
-# * `symlinks` - no entry may be a symbolic link
-# * `permissions` - no setuid, setgid or sticky bits, and no devices, sockets or pipes
 #
 # All of these are about things which can harm the reader, or the code which extracts the files. If something is
 # odd but harmless to us it gets reported as an {ZipKit::FileReader::Anomaly} instead.
@@ -40,9 +38,7 @@ class ZipKit::FileReader::Validation
     central_directory: true,
     paths: true,
     filename_encoding: true,
-    duplicate_paths: true,
-    symlinks: true,
-    permissions: true
+    duplicate_paths: true
   }.freeze
 
   LIMITS = {

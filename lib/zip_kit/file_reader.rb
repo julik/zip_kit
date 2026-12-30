@@ -11,7 +11,7 @@ require "stringio"
 # supplied by users. This implementation has _not_ been formally verified for correctness.
 #
 # By default the reader refuses archives which look like they have been crafted to attack you: ZIP bombs,
-# overlapping entries, spoofed sizes, paths which lead outside of the directory you unpack to, symlinks and
+# overlapping entries, spoofed sizes, paths which lead outside of the directory you unpack to and
 # so forth. It raises {SuspiciousArchive} when it finds one, and the message explains what the suspected
 # attack is. See {Validation} for the list of the checks and for how to turn them off, or adjust them,
 # with the `validate:` option.
@@ -27,6 +27,10 @@ require "stringio"
 # * An archive can contain other archives. The reader does not open those, but if you do - every one of
 #   them needs to be validated, and you need to limit how deep you go. Some archives contain themselves.
 # * With `read_local_headers: false` overlaps only get detected based on the least amount of space the entries take.
+# * An archive can contain symlinks and devices, and files which want to be setuid. The reader does not refuse those,
+#   and they are harmless if you extract them as if they were files. But if you want to recreate them, look at the entry
+#   first - see {ZipEntry#symlink?}, {ZipEntry#special_file?} and {ZipEntry#special_permissions?} - and use
+#   {SymlinkResolver} to make sure that a symlink does not lead outside of the archive.
 # * CRC32 checksums do not get verified.
 #
 # ## Usage
@@ -34,6 +38,8 @@ require "stringio"
 #     File.open('zipfile.zip', 'rb') do |f|
 #       entries = ZipKit::FileReader.read_zip_structure(io: f)
 #       entries.each do |e|
+#         next unless e.file? # Skip directories, symlinks and devices
+#         FileUtils.mkdir_p(File.dirname(e.filename))
 #         File.open(e.filename, 'wb') do |extracted_file|
 #           ex = e.extractor_from(f)
 #           extracted_file << ex.extract(1024 * 1024) until ex.eof?
@@ -82,6 +88,7 @@ class ZipKit::FileReader
   require_relative "file_reader/anomalies"
   require_relative "file_reader/structure_checks"
   require_relative "file_reader/entry_attribute_checks"
+  require_relative "file_reader/symlink_resolver"
 
   ReadError = Class.new(StandardError)
   UnsupportedFeature = Class.new(StandardError)
@@ -90,21 +97,28 @@ class ZipKit::FileReader
   # Raised when an archive looks like it has been crafted to attack whoever reads it. The message
   # explains the suspected mechanism, and which option turns the check off.
   class SuspiciousArchive < InvalidStructure
-    # @return [Symbol] the name of the {Validation} option which governs the check that failed
+    # @return [Symbol, nil] the name of the {Validation} option which governs the check that failed, if there is one
     attr_reader :check
 
     # @return [ZipEntry, nil] the offending entry, if the problem is with a specific entry
     attr_reader :entry
 
     # @param message[String] what is wrong with the archive, and what the attack would be
-    # @param check[Symbol] the name of the {Validation} option
+    # @param check[Symbol, nil] the name of the {Validation} option
     # @param entry[ZipEntry, nil] the offending entry
-    def initialize(message, check:, entry: nil)
+    def initialize(message, check: nil, entry: nil)
       @check = check
       @entry = entry
-      turned_off = Validation::LIMITS.key?(check) ? nil : false
-      super("#{message} If you trust this archive, disable the check with `validate: {#{check}: #{turned_off.inspect}}`")
+      if check
+        turned_off = Validation::LIMITS.key?(check) ? nil : false
+        message += " If you trust this archive, disable the check with `validate: {#{check}: #{turned_off.inspect}}`"
+      end
+      super(message)
     end
+  end
+
+  # Raised by {SymlinkResolver} if a symlink does not lead to something inside of the archive
+  class UnsafeSymlink < SuspiciousArchive
   end
 
   LocalHeaderPending = Class.new(StandardError) do
@@ -124,6 +138,19 @@ class ZipKit::FileReader
   # the Entry object used in Streamer for ZIP writing, since during writing more
   # data can be kept in memory for immediate use.
   class ZipEntry
+    # 3 is Unix and 19 is macOS
+    UNIX_HOSTS = [3, 19].freeze
+
+    TYPE_MASK = 0o170000
+    TYPE_SYMLINK = 0o120000
+    TYPE_DIRECTORY = 0o040000
+    TYPE_FILE = 0o100000
+    # A named pipe, a character device, a block device and a socket
+    SPECIAL_TYPES = [0o010000, 0o020000, 0o060000, 0o140000].freeze
+    KNOWN_TYPES = [TYPE_SYMLINK, TYPE_DIRECTORY, TYPE_FILE, *SPECIAL_TYPES].freeze
+
+    private_constant :UNIX_HOSTS, :TYPE_MASK, :TYPE_SYMLINK, :TYPE_DIRECTORY, :TYPE_FILE, :SPECIAL_TYPES, :KNOWN_TYPES
+
     # @return [Integer] bit-packed version signature of the program that made the archive
     attr_accessor :made_by
 
@@ -199,6 +226,75 @@ class ZipKit::FileReader
       end
     end
 
+    # Tells whether the entry is a symbolic link. The contents of such an entry is the path the link points to.
+    #
+    # The information about the type of the entry is only available from the central directory, so for entries
+    # you get from `read_zip_straight_ahead` this is always `false`.
+    #
+    # @return [Boolean]
+    def symlink?
+      unix_type == TYPE_SYMLINK
+    end
+
+    # Tells whether the entry is a directory. We go by the trailing slash of the filename, since
+    # that is what the ZIP specification prescribes and it is always available
+    #
+    # @return [Boolean]
+    def directory?
+      !symlink? && !special_file? && filename.b.end_with?("/", "\\")
+    end
+
+    # Tells whether the attributes of the entry say that it is a directory while the filename says it is a file, or
+    # the other way around
+    #
+    # @return [Boolean]
+    def ambiguous_type?
+      unix_type == (directory? ? TYPE_FILE : TYPE_DIRECTORY)
+    end
+
+    # Tells whether the entry is a device, a named pipe or a socket
+    #
+    # @return [Boolean]
+    def special_file?
+      SPECIAL_TYPES.include?(unix_type)
+    end
+
+    # Tells whether the entry is a regular file - so not a directory, not a symlink, and not a special file
+    #
+    # @return [Boolean]
+    def file?
+      !directory? && !symlink? && !special_file?
+    end
+
+    # Returns the permissions of the entry, for use with `File.chmod`. This does not include the setuid, setgid
+    # and sticky bits, use {#special_permissions?} to find out if there are any.
+    #
+    # @return [Integer, nil] the permissions, or nil if the archive does not have them
+    def unix_permissions
+      unix_mode & 0o777 unless unix_mode.zero?
+    end
+
+    # Tells whether the entry has the setuid, setgid or sticky bit set. An executable with setuid or setgid runs
+    # with the privileges of its owner, no matter who starts it.
+    #
+    # @return [Boolean]
+    def special_permissions?
+      (unix_mode & 0o7000) != 0
+    end
+
+    # Reads where the symlink points to. This is what is in the archive verbatim and can be _anything_, including
+    # an absolute path. Use {SymlinkResolver} to find out where it leads, and whether it is safe to create.
+    #
+    # @param from_io[#seek, #read] the IO the entry has been read from
+    # @return [String] the target of the symlink, in binary encoding
+    def symlink_target_from(from_io)
+      raise ArgumentError, "The entry #{filename.inspect} is not a symlink" unless symlink?
+      reader = extractor_from(from_io)
+      target = "".b
+      target << reader.extract(1024) until reader.eof?
+      target
+    end
+
     # @return [Integer] at what offset you should start reading
     #       for the compressed data in your original IO object
     def compressed_data_offset
@@ -229,6 +325,19 @@ class ZipKit::FileReader
 
     private
 
+    # The upper half of the attributes is only defined to be the Unix mode for Unix-like hosts. But there are
+    # archivers which say they are on DOS and store it regardless (p7zip did), and there are programs which use it
+    # without looking at the host. So for the other hosts we believe the mode if it has a valid file type.
+    def unix_mode
+      mode = external_attrs.to_i >> 16
+      host = made_by.to_i >> 8
+      (UNIX_HOSTS.include?(host) || KNOWN_TYPES.include?(mode & TYPE_MASK)) ? mode : 0
+    end
+
+    def unix_type
+      unix_mode & TYPE_MASK
+    end
+
     def validation
       @validation ||= Validation.new
     end
@@ -250,7 +359,7 @@ class ZipKit::FileReader
   #   default setting (`true`) unless you want to _only_ read the central directory, or you need
   #   to limit the number of HTTP requests.
   # @param validate[Boolean, Hash] which safety checks to perform. `true` performs all of them, `false` none,
-  #   and a Hash adjusts them one by one, like `{symlinks: false, max_compression_ratio: 500}`. See {Validation}
+  #   and a Hash adjusts them one by one, like `{filename_encoding: false, max_compression_ratio: 500}`. See {Validation}
   # @param anomalies[#<<, nil] receives an {Anomaly} for everything which is odd about the archive, but does not
   #   prevent us from reading it. At most 100 of every kind.
   # @raise [SuspiciousArchive] if one of the safety checks fails

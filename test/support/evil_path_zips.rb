@@ -41,17 +41,27 @@ module EvilPathZips
     "same_file_twice" => [:duplicate_paths, [{filename: "a.txt", body: "harmless"}, {filename: "b.txt"}, {filename: "a.txt", body: "evil"}]],
     "file_as_directory" => [:duplicate_paths, [{filename: "a"}, {filename: "a-b"}, {filename: "a/b/evil.txt"}]],
     "file_and_directory" => [:duplicate_paths, [{filename: "a/", mode: 0o040755}, {filename: "a"}]],
-    "symlink" => [:symlinks, [{filename: "link", mode: 0o120777, body: "/etc/passwd"}]],
-    "symlink_write_through" => [:symlinks, [{filename: "link", mode: 0o120777, body: "/tmp"}, {filename: "link/evil.txt"}]],
-    "symlink_dos_host" => [:symlinks, [{filename: "link", mode: 0o120777, body: "/etc/passwd", host: DOS}]],
-    "setuid" => [:permissions, [{filename: "sh", mode: 0o104755}]],
-    "setgid" => [:permissions, [{filename: "sh", mode: 0o102755}]],
-    "sticky" => [:permissions, [{filename: "shared/", mode: 0o041777}]],
-    "setuid_without_type" => [:permissions, [{filename: "sh", mode: 0o004755}]],
-    "character_device" => [:permissions, [{filename: "mem", mode: 0o020666}]],
-    "block_device" => [:permissions, [{filename: "sda", mode: 0o060666}]],
-    "fifo" => [:permissions, [{filename: "pipe", mode: 0o010644}]],
-    "socket" => [:permissions, [{filename: "sock", mode: 0o140644}]]
+    "symlink_write_through" => [:duplicate_paths, [{filename: "link", mode: 0o120777, body: "/tmp"}, {filename: "link/evil.txt"}]]
+  }.freeze
+
+  # These get read, but the entry can be asked whether it is something special. Filename => the method which
+  # has to return `true` for the last of the entries, and the entries of the archive
+  SPECIAL_ENTRIES = {
+    "symlink" => [:symlink?, [{filename: "link", mode: 0o120777, body: "/etc/passwd"}]],
+    "symlink_traversal" => [:symlink?, [{filename: "docs/", mode: 0o040755}, {filename: "docs/link", mode: 0o120777, body: "../../evil.txt"}]],
+    "symlink_escape_through_symlink" => [:symlink?, [
+      {filename: "a", mode: 0o120777, body: "."}, {filename: "evil.txt"}, {filename: "link", mode: 0o120777, body: "a/../evil.txt"}
+    ]],
+    "symlink_circle" => [:symlink?, [{filename: "a", mode: 0o120777, body: "link"}, {filename: "link", mode: 0o120777, body: "a"}]],
+    "symlink_dos_host" => [:symlink?, [{filename: "link", mode: 0o120777, body: "/etc/passwd", host: DOS}]],
+    "setuid" => [:special_permissions?, [{filename: "sh", mode: 0o104755}]],
+    "setgid" => [:special_permissions?, [{filename: "sh", mode: 0o102755}]],
+    "sticky" => [:special_permissions?, [{filename: "shared/", mode: 0o041777}]],
+    "setuid_without_type" => [:special_permissions?, [{filename: "sh", mode: 0o004755}]],
+    "character_device" => [:special_file?, [{filename: "mem", mode: 0o020666}]],
+    "block_device" => [:special_file?, [{filename: "sda", mode: 0o060666}]],
+    "fifo" => [:special_file?, [{filename: "pipe", mode: 0o010644}]],
+    "socket" => [:special_file?, [{filename: "sock", mode: 0o140644}]]
   }.freeze
 
   # Offsets of "version made by" and of the external attributes in a central directory file header
@@ -97,7 +107,7 @@ module EvilPathZips
   end
 
   def self.write_all
-    ARCHIVES.each do |name, (_check, entries)|
+    ARCHIVES.merge(SPECIAL_ENTRIES).each do |name, (_expectation, entries)|
       File.binwrite(File.join(DIRECTORY, "#{name}.zip"), build(entries))
     end
   end
