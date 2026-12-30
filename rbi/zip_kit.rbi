@@ -1683,6 +1683,23 @@ end, T.untyped)
     def pick_eocd_offset(io, eocd_offsets, detector); end
 
     # sord omit - no YARD type given for "io", using untyped
+    # sord omit - no YARD type given for "tail", using untyped
+    # sord omit - no YARD type given for "tail_offset", using untyped
+    # sord omit - no YARD type given for "detector", using untyped
+    # sord omit - no YARD return type given, using untyped
+    # Without a comment of the right size the signature alone proves nothing, so only accept
+    # a record which leads to a central directory
+    sig do
+      params(
+        io: T.untyped,
+        tail: T.untyped,
+        tail_offset: T.untyped,
+        detector: T.untyped
+      ).returns(T.untyped)
+    end
+    def find_damaged_eocd_offset(io, tail, tail_offset, detector); end
+
+    # sord omit - no YARD type given for "io", using untyped
     # sord omit - no YARD type given for "eocd_offset", using untyped
     sig { params(io: T.untyped, eocd_offset: T.untyped).returns(T::Boolean) }
     def eocd_leads_to_central_directory?(io, eocd_offset); end
@@ -2344,8 +2361,8 @@ end, T.untyped)
         def self.detect(eocd_offsets:, &blk); end
       end
 
-      # More end of central directory records than we are prepared to examine. The comment of each one has to reach exactly to the end of
-      # the archive, so this does not happen by accident.
+      # More end of central directory records than we are prepared to examine. Normally the comment of each one has to reach exactly to
+      # the end of the archive, so this does not happen by accident. If none of them does we count every signature.
       class TooManyEOCDRecords < ZipKit::FileReader::Anomaly
         MAX_QUOTED_CHARACTERS = T.let(128, T.untyped)
         INVISIBLE_CHARACTERS = T.let(/[\u0080-\u009F\u2028\u2029\u202A-\u202E\u2066-\u2069\u200B\u2060\uFEFF]/, T.untyped)
@@ -2455,6 +2472,20 @@ end, T.untyped)
         # sord omit - no YARD return type given, using untyped
         sig { params(entry: T.untyped).returns(T.untyped) }
         def self.problem_with(entry); end
+      end
+
+      # The archive does not end where its end of central directory record says it does. Something got appended to the archive (padding,
+      # or the boundary of a multipart upload), the size of the comment is wrong, or the last bytes of the record are missing.
+      class EOCDCommentSizeMismatch < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS = T.let(128, T.untyped)
+        INVISIBLE_CHARACTERS = T.let(/[\u0080-\u009F\u2028\u2029\u202A-\u202E\u2066-\u2069\u200B\u2060\uFEFF]/, T.untyped)
+
+        # sord omit - no YARD return type given, using untyped
+        # _@param_ `declared_comment_size` — nil if the record is cut short before the comment size
+        # 
+        # _@param_ `actual_comment_size` — how many bytes there are after the record, negative if the record is cut short
+        sig { params(declared_comment_size: T.nilable(Integer), actual_comment_size: Integer, blk: T.proc.params(anomaly: Anomaly).void).returns(T.untyped) }
+        def self.detect(declared_comment_size:, actual_comment_size:, &blk); end
       end
 
       # An entry which inflates to less data than it declares. We stop inflating once there is more than it declares.
@@ -2632,7 +2663,7 @@ end, T.untyped)
     # 
     # ## Anomalies which get recorded by default, since they do not harm us
     # 
-    # * `:multiple_eocd_records`, `:zip64_eocd_mismatch`, `:excess_central_directory_entries`, `:local_header_mismatch`,
+    # * `:multiple_eocd_records`, `:eocd_comment_size_mismatch`, `:zip64_eocd_mismatch`, `:excess_central_directory_entries`, `:local_header_mismatch`,
     #   `:unicode_path_mismatch`, `:entry_type_mismatch`, `:directory_with_contents`, `:invisible_characters`,
     #   `:unportable_filename`, `:excess_compressed_data`, `:incomplete_recovery`
     # * `:symlink` - an entry is a symlink. Zipped macOS applications have these. If you do not expect any, refuse them
@@ -2765,6 +2796,10 @@ end, T.untyped)
   Anomaly::CompetingCentralDirectories,
   Anomaly::TooManyEOCDRecords,
   Anomaly::MultipleEOCDRecords
+].freeze, T.untyped)
+      DAMAGED_END_OF_ARCHIVE = T.let([
+  *END_OF_ARCHIVE,
+  Anomaly::EOCDCommentSizeMismatch
 ].freeze, T.untyped)
       CENTRAL_DIRECTORY_LOCATION = T.let([
   Anomaly::Zip64EOCDMismatch,

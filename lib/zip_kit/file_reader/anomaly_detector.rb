@@ -13,6 +13,12 @@ class ZipKit::FileReader::AnomalyDetector
     Anomaly::MultipleEOCDRecords
   ].freeze
 
+  # If there is no EOCD record which finishes exactly at the end of the archive
+  DAMAGED_END_OF_ARCHIVE = [
+    *END_OF_ARCHIVE,
+    Anomaly::EOCDCommentSizeMismatch
+  ].freeze
+
   # Before reading the central directory into memory
   CENTRAL_DIRECTORY_LOCATION = [
     Anomaly::Zip64EOCDMismatch,

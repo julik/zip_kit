@@ -53,7 +53,7 @@
 #
 # ## Anomalies which get recorded by default, since they do not harm us
 #
-# * `:multiple_eocd_records`, `:zip64_eocd_mismatch`, `:excess_central_directory_entries`, `:local_header_mismatch`,
+# * `:multiple_eocd_records`, `:eocd_comment_size_mismatch`, `:zip64_eocd_mismatch`, `:excess_central_directory_entries`, `:local_header_mismatch`,
 #   `:unicode_path_mismatch`, `:entry_type_mismatch`, `:directory_with_contents`, `:invisible_characters`,
 #   `:unportable_filename`, `:excess_compressed_data`, `:incomplete_recovery`
 # * `:symlink` - an entry is a symlink. Zipped macOS applications have these. If you do not expect any, refuse them

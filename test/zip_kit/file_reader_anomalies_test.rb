@@ -53,6 +53,14 @@ class FileReaderAnomaliesTest < TestCase
     end
   end
 
+  context "EOCDCommentSizeMismatch" do
+    test "compares the declared comment size with what follows the record" do
+      assert_detects Anomaly::EOCDCommentSizeMismatch, /should take 0 bytes .+ there are 1024 bytes/, declared_comment_size: 0, actual_comment_size: 1024
+      assert_detects Anomaly::EOCDCommentSizeMismatch, /missing its last 1 bytes/, declared_comment_size: nil, actual_comment_size: -1
+      refute_detects Anomaly::EOCDCommentSizeMismatch, declared_comment_size: 5, actual_comment_size: 5
+    end
+  end
+
   context "TooManyEOCDRecords" do
     test "permits as many as we examine" do
       assert_detects Anomaly::TooManyEOCDRecords, /has 3 end of central/, eocd_offsets: [1, 2, 3], max_eocd_candidates: 2

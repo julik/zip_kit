@@ -222,6 +222,103 @@ class FileReaderTest < TestCase
     end
   end
 
+  context "with an archive which does not end at its EOCD record" do
+    def zip_with_files(filenames = ["a.txt", "b.txt"])
+      buf = StringIO.new
+      ZipKit::Streamer.open(buf) do |zip|
+        filenames.each { |filename| zip.write_deflated_file(filename) { |sink| sink << "contents of #{filename}" } }
+      end
+      zip = buf.string.b
+      zip.byteslice(0, zip.rindex("PK\x05\x06".b) + 20) + "\0\0".b # Streamer adds a comment
+    end
+
+    def assert_reads_damaged(zip, filenames: ["a.txt", "b.txt"])
+      io = StringIO.new(zip)
+      archive = ZipKit::FileReader.read_zip_structure(io: io)
+
+      assert_equal filenames, archive.map(&:filename)
+      assert_equal filenames.map { |f| "contents of #{f}" }, archive.map { |entry| entry.extractor_from(io).extract }
+      assert_equal [:eocd_comment_size_mismatch], archive.anomalies.map(&:kind)
+    end
+
+    def with_comment_size(zip, comment_size)
+      zip.byteslice(0, zip.bytesize - 2) + [comment_size].pack("v")
+    end
+
+    test "reads an archive with padding after it" do
+      assert_reads_damaged zip_with_files + ("\0".b * 1024)
+    end
+
+    test "reads an archive with a multipart boundary after it" do
+      assert_reads_damaged zip_with_files + "\r\n--boundary--\r\n".b
+    end
+
+    test "reads an archive with a comment size which is too large" do
+      assert_reads_damaged with_comment_size(zip_with_files, 50)
+    end
+
+    test "reads an archive with a comment size which is too small" do
+      assert_reads_damaged with_comment_size(zip_with_files, 3) + "a longer comment".b
+    end
+
+    test "reads an archive with one or both bytes of the comment size missing" do
+      assert_reads_damaged zip_with_files.byteslice(0..-2)
+      assert_reads_damaged zip_with_files.byteslice(0..-3)
+    end
+
+    test "reads an empty archive with padding after it" do
+      assert_reads_damaged zip_with_files([]) + ("\0".b * 10), filenames: []
+    end
+
+    test "ignores an EOCD signature in the appended data which leads nowhere" do
+      archive = ZipKit::FileReader.read_zip_structure(io: StringIO.new(zip_with_files + "PK\x05\x06 and more junk after it".b))
+
+      assert_equal ["a.txt", "b.txt"], archive.map(&:filename)
+      assert_equal [:multiple_eocd_records, :eocd_comment_size_mismatch], archive.anomalies.map(&:kind)
+    end
+
+    test "refuses several EOCD records which lead to a central directory" do
+      zip = zip_with_files
+      error = assert_raises(ZipKit::FileReader::SuspiciousArchive) do
+        ZipKit::FileReader.read_zip_structure(io: StringIO.new(zip + zip.byteslice(-22, 22) + "junk".b))
+      end
+      assert_equal :competing_central_directories, error.kind
+    end
+
+    test "refuses the archive if asked to" do
+      validate = ZipKit::FileReader::SanityCheck.default.raise_on(:eocd_comment_size_mismatch)
+      error = assert_raises(ZipKit::FileReader::SuspiciousArchive) do
+        ZipKit::FileReader.read_zip_structure(io: StringIO.new(zip_with_files + "junk".b), validate: validate)
+      end
+      assert_equal :eocd_comment_size_mismatch, error.kind
+    end
+
+    test "raises MissingEOCD if more of the EOCD record is missing" do
+      [3, 10, 22, 60].each do |n_missing|
+        zip = zip_with_files
+        assert_raises(ZipKit::FileReader::MissingEOCD) do
+          ZipKit::FileReader.read_zip_structure(io: StringIO.new(zip.byteslice(0, zip.bytesize - n_missing)))
+        end
+      end
+    end
+
+    test "does not use the EOCD record of a stored archive if the outer one is cut short" do
+      buf = StringIO.new
+      ZipKit::Streamer.open(buf) { |zip| zip.write_stored_file("inner.zip") { |sink| sink << zip_with_files } }
+      outer = buf.string.b
+      cut_short = outer.byteslice(0, outer.rindex("PK\x05\x06".b))
+      assert_raises(ZipKit::FileReader::MissingEOCD) do
+        ZipKit::FileReader.read_zip_structure(io: StringIO.new(cut_short))
+      end
+    end
+
+    test "raises MissingEOCD if there is something in front of the archive too" do
+      assert_raises(ZipKit::FileReader::MissingEOCD) do
+        ZipKit::FileReader.read_zip_structure(io: StringIO.new("--boundary\r\n\r\n".b + zip_with_files + "\r\n--boundary--".b))
+      end
+    end
+  end
+
   context "with a deflated entry which inflates to more than its declared size" do
     test "raises instead of returning more than the declared uncompressed size" do
       bomb = "\0" * (10 * 1024 * 1024)

@@ -837,9 +837,13 @@ class ZipKit::FileReader
     str_containing_eocd_record = file_io.read(MAX_END_OF_CENTRAL_DIRECTORY_RECORD_SIZE)
     raise MissingEOCD if str_containing_eocd_record.nil? # Empty IO
     eocd_offsets = locate_eocd_signatures(str_containing_eocd_record).map { |idx| implied_position_of_eocd_record + idx }
-    raise MissingEOCD if eocd_offsets.empty?
 
-    eocd_offset = pick_eocd_offset(file_io, eocd_offsets, detector)
+    eocd_offset =
+      if eocd_offsets.empty?
+        find_damaged_eocd_offset(file_io, str_containing_eocd_record, implied_position_of_eocd_record, detector)
+      else
+        pick_eocd_offset(file_io, eocd_offsets, detector)
+      end
     log do
       "Found EOCD signature at offset %<offset>d" % {offset: eocd_offset}
     end
@@ -856,6 +860,24 @@ class ZipKit::FileReader
     usable = eocd_offsets.first(MAX_EOCD_CANDIDATES).select { |offset| eocd_leads_to_central_directory?(io, offset) }
     detector.detect(AnomalyDetector::END_OF_ARCHIVE, eocd_offsets: eocd_offsets, usable_eocd_offsets: usable, max_eocd_candidates: MAX_EOCD_CANDIDATES)
     usable.first || eocd_offsets.first
+  end
+
+  # Without a comment of the right size the signature alone proves nothing, so only accept
+  # a record which leads to a central directory
+  def find_damaged_eocd_offset(io, tail, tail_offset, detector)
+    eocd_offsets = all_indices_of_substr_in_str([0x06054b50].pack("V"), tail).map { |idx| tail_offset + idx }
+    usable = eocd_offsets.last(MAX_EOCD_CANDIDATES).select { |offset| eocd_leads_to_central_directory?(io, offset) }
+    raise MissingEOCD if usable.empty?
+
+    eocd_offset = usable.last
+    after_fixed_fields = eocd_offset - tail_offset + SIZE_OF_USABLE_EOCD_RECORD
+    detector.detect(AnomalyDetector::DAMAGED_END_OF_ARCHIVE,
+      eocd_offsets: eocd_offsets,
+      usable_eocd_offsets: usable,
+      max_eocd_candidates: MAX_EOCD_CANDIDATES,
+      declared_comment_size: tail.unpack1("@#{after_fixed_fields}v"),
+      actual_comment_size: tail.bytesize - after_fixed_fields - 2)
+    eocd_offset
   end
 
   def eocd_leads_to_central_directory?(io, eocd_offset)
