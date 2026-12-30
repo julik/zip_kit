@@ -1,6 +1,21 @@
 module ZipKit
   VERSION: String
 
+  # Converts Strings to the Unicode normalization form D, with all characters taken apart as far as possible. The result is
+  # the same as with `unicode_normalize(:nfd)`, but that one only works in the main Ractor since it has a global cache - see
+  # https://bugs.ruby-lang.org/issues/22293 - and takes quadratic time if there are lots of combining characters in a row
+  module NFD
+    HANGUL_SYLLABLES: untyped
+
+    # _@param_ `string` — a valid UTF-8 String
+    def self.call: (String string) -> String
+
+    # sord omit - no YARD type given for "character", using untyped
+    # sord omit - no YARD return type given, using untyped
+    # The syllables are not in the table since they can be computed, see https://www.unicode.org/versions/latest/core-spec/chapter-3/#G56669
+    def self.decompose_hangul: (untyped character) -> untyped
+  end
+
   class Railtie < Rails::Railtie
   end
 
@@ -69,6 +84,12 @@ module ZipKit
     # _@param_ `path_in_archive` — the path to check for inclusion
     def include?: (String path_in_archive) -> bool
 
+    # Tells whether adding the path would clobber a known one on macOS and Windows, where `Readme` and `README`
+    # are the same file. Different Unicode normalizations of a path are treated as the same too.
+    # 
+    # _@param_ `path_in_archive` — the path to check for inclusion
+    def include_ignoring_case?: (String path_in_archive) -> bool
+
     # Clears the contained sets
     def clear: () -> void
 
@@ -80,6 +101,10 @@ module ZipKit
     # sord omit - no YARD type given for "added_path:", using untyped
     # sord omit - no YARD return type given, using untyped
     def add_directory_and_ancestors: (untyped directory_path, added_path: untyped) -> untyped
+
+    # sord omit - no YARD type given for "path", using untyped
+    # sord omit - no YARD return type given, using untyped
+    def fold: (untyped path) -> untyped
 
     # sord omit - no YARD type given for "path", using untyped
     # sord omit - no YARD return type given, using untyped
@@ -245,7 +270,7 @@ module ZipKit
     # 
     # _@param_ `writer` — the object to be used as the writer. Defaults to an instance of ZipKit::ZipWriter, normally you won't need to override it
     # 
-    # _@param_ `auto_rename_duplicate_filenames` — whether duplicate filenames, when encountered, should be suffixed with (1), (2) etc. Default value is `false` - if dupliate names are used an exception will be raised
+    # _@param_ `auto_rename_duplicate_filenames` — whether duplicate filenames, when encountered, should be suffixed with (1), (2) etc. Filenames which only differ by case or Unicode normalization are duplicates as well, since they overwrite each other on macOS and Windows. Default value is `false` - if duplicate names are used an exception will be raised, but only if they are exactly the same
     # 
     # _@param_ `ocf` — whether the archive must be an OCF container (EPUB) or an OpenDocument package. When set, the first entry must be a stored `mimetype` file without a data descriptor - use {#write_mimetype_file} for it - and {OCFViolation} gets raised otherwise. That entry will be written without the extended timestamp extra field, which those formats forbid. All file names get checked against the OCF rules too: valid UTF-8, no forbidden characters, no names longer than 255 bytes or ending with a ".", and no two names in a directory which only differ by case or Unicode normalization.
     def initialize: (
@@ -1171,19 +1196,38 @@ module ZipKit
   # ## REALLY CRAZY IMPORTANT STUFF: SECURITY IMPLICATIONS
   # 
   # Please **BEWARE** - using this is a security risk if you are reading files that have been
-  # supplied by users. This implementation has _not_ been formally verified for correctness. As
-  # ZIP files contain relative offsets in lots of places it might be possible for a maliciously
-  # crafted ZIP file to put the decode procedure in an endless loop, make it attempt huge reads
-  # from the input file and so on. Additionally, the reader module for deflated data has
-  # no support for ZIP bomb protection. So either limit the `FileReader` usage to the files you
-  # trust, or triple-check all the inputs upfront. Patches to make this reader more secure
-  # are welcome of course.
+  # supplied by users. This implementation has _not_ been formally verified for correctness.
+  # 
+  # By default the reader refuses archives which look like they have been crafted to attack you: ZIP bombs,
+  # overlapping entries, spoofed sizes, paths which lead outside of the directory you unpack to and
+  # so forth. It raises {SuspiciousArchive} when it finds one, and the message explains what the suspected
+  # attack is. See {SanityCheck} for the list of what we look for, and for how to turn it off or adjust it
+  # with the `validate:` option.
+  # 
+  # Some archives are odd, but not in a way which affects reading them with `FileReader`. For example, the local header
+  # of an entry can have a different filename than the central directory. That does not raise, but if you want to
+  # know - for example because another program is going to open the same archive - see {Archive#anomalies}.
+  # 
+  # There are still things you need to take care of:
+  # 
+  # * Set the limit of `:excessive_uncompressed_size`, there is none by default. A large archive can
+  #   contain a lot of data without there being anything suspicious about it.
+  # * An archive can contain other archives. The reader does not open those, but if you do - every one of
+  #   them needs to be validated, and you need to limit how deep you go. Some archives contain themselves.
+  # * With `read_local_headers: false` overlaps only get detected based on the least amount of space the entries take.
+  # * An archive can contain symlinks and devices, and files which want to be setuid. The reader does not refuse those,
+  #   and they are harmless if you extract them as if they were files. But if you want to recreate them, look at the entry
+  #   first - see {ZipEntry#symlink?}, {ZipEntry#special_file?} and {ZipEntry#special_permissions?} - and use
+  #   {SymlinkResolver} to make sure that a symlink does not lead outside of the archive. If you do not expect any symlinks,
+  #   refuse them with `SanityCheck.default.raise_on(:symlink)`.
   # 
   # ## Usage
   # 
   #     File.open('zipfile.zip', 'rb') do |f|
-  #       entries = ZipKit::FileReader.read_zip_structure(io: f)
-  #       entries.each do |e|
+  #       archive = ZipKit::FileReader.read_zip_structure(io: f)
+  #       archive.each do |e|
+  #         next unless e.file? # Skip directories, symlinks and devices
+  #         FileUtils.mkdir_p(File.dirname(e.filename))
   #         File.open(e.filename, 'wb') do |extracted_file|
   #           ex = e.extractor_from(f)
   #           extracted_file << ex.extract(1024 * 1024) until ex.eof?
@@ -1201,8 +1245,8 @@ module ZipKit
   # 
   # * Archives split over multiple disks/files
   # * Any ZIP encryption
-  # * EFS language flag and InfoZIP filename extra field
-  # * CRC32 checksums are _not_ verified
+  # * Conversion of filenames. You get the bytes which are in the archive, in binary encoding. By default those are
+  #   guaranteed to be valid UTF-8, and the InfoZIP filename extra field only gets compared with them
   # 
   # ## Mode of operation
   # 
@@ -1225,6 +1269,7 @@ module ZipKit
   # the actual entry data. This is less efficient than central directory parsing since
   # it involves a much larger number of reads (1 read from the IO per entry in the ZIP).
   class FileReader
+    Error: untyped
     ReadError: untyped
     UnsupportedFeature: untyped
     InvalidStructure: untyped
@@ -1237,7 +1282,9 @@ module ZipKit
     SIZE_OF_LOCAL_HEADER_FIXED_FIELDS: untyped
     CDIR_ENTRY_FIXED_FIELDS_UNPACKSPEC: untyped
     SIZE_OF_CDIR_ENTRY_FIXED_FIELDS: untyped
+    MAX_SIZE_OF_CDIR_ENTRY: untyped
     MAX_END_OF_CENTRAL_DIRECTORY_RECORD_SIZE: untyped
+    MAX_EOCD_CANDIDATES: untyped
     MAX_CENTRAL_DIRECTORY_SIZE_ERROR: untyped
     LOCAL_HEADER_READ_SIZE: untyped
     SIZE_OF_EXTRA_FIELD_RECORD_HEADER: untyped
@@ -1251,15 +1298,16 @@ module ZipKit
     # 
     # _@param_ `io` — an IO-ish object
     # 
-    # _@param_ `read_local_headers` — whether the local headers must be read upfront. When reading a locally available ZIP file this option will not have much use since the small reads from the file handle are not going to be that important. However, if you are using remote reads to decipher a ZIP file located on an HTTP server, the operation _must_ perform an HTTP request for _each entry in the ZIP file_ to determine where the actual file data starts. This, for a ZIP archive of 1000 files, will incur 1000 extra HTTP requests - which you might not want to perform upfront, or - at least - not want to perform _at once_. When the option is set to `false`, you will be getting instances of `LazyEntry` instead of `Entry`. Those objects will raise an exception when you attempt to access their compressed data offset in the ZIP (since the reads have not been performed yet). As a rule, this option can be left in it's default setting (`true`) unless you want to _only_ read the central directory, or you need to limit the number of HTTP requests.
+    # _@param_ `read_local_headers` — whether the local headers must be read upfront. When reading a locally available ZIP file this option will not have much use since the small reads from the file handle are not going to be that important. However, if you are using remote reads to decipher a ZIP file located on an HTTP server, the operation _must_ perform an HTTP request for _each entry in the ZIP file_ to determine where the actual file data starts. This, for a ZIP archive of 1000 files, will incur 1000 extra HTTP requests - which you might not want to perform upfront, or - at least - not want to perform _at once_. When the option is set to `false`, the entries will raise {LocalHeaderPending} when you attempt to access their compressed data offset in the ZIP (since the reads have not been performed yet). As a rule, this option can be left in it's default setting (`true`) unless you want to _only_ read the central directory, or you need to limit the number of HTTP requests.
     # 
-    # _@return_ — an array of entries within the ZIP being parsed
-    def read_zip_structure: (io: (untyped | _Reader), ?read_local_headers: bool) -> ::Array[ZipEntry]
+    # _@param_ `validate` — what to do about anomalies. `:raise` raises for the harmful ones and records the rest, `:record` only records, and `:VERY_DANGEROUSLY_IGNORE` does not look for any. Use a {SanityCheck} to choose per anomaly, or to adjust the limits
+    # 
+    # _@return_ — the entries within the ZIP being parsed, and the anomalies
+    def read_zip_structure: (io: (untyped | _Reader), ?read_local_headers: bool, ?validate: (Symbol | SanityCheck)) -> Archive
 
     # sord duck - #tell looks like a duck type, replacing with untyped
     # sord duck - #read looks like a duck type with an equivalent RBS interface, replacing with _Reader
     # sord duck - #seek looks like a duck type, replacing with untyped
-    # sord omit - no YARD return type given, using untyped
     # Sometimes you might encounter truncated ZIP files, which do not contain
     # any central directory whatsoever - or where the central directory is
     # truncated. In that case, employing the technique of reading the ZIP
@@ -1271,11 +1319,14 @@ module ZipKit
     # It can however recover the entries you still can read if these entries
     # contain all the necessary information about the contained file.
     # 
-    # headers from @return [Array<ZipEntry>] an array of entries that could be
-    # recovered before hitting EOF
+    # headers from
     # 
     # _@param_ `io` — the IO-ish object to read the local file
-    def read_zip_straight_ahead: (io: (untyped | _Reader)) -> untyped
+    # 
+    # _@param_ `validate` — what to do about anomalies, see {#read_zip_structure}. What needs the central directory does not get looked at. By default several entries with the same path get recorded and do not raise: if writing a file failed and got retried ({ZipKit::Streamer#rollback!}) both attempts are going to be there, and only the central directory knows which one is good.
+    # 
+    # _@return_ — the entries that could be recovered before hitting EOF, and the anomalies
+    def read_zip_straight_ahead: (io: (untyped | _Reader), ?validate: (Symbol | SanityCheck)) -> Archive
 
     # sord duck - #read looks like a duck type with an equivalent RBS interface, replacing with _Reader
     # Parse the local header entry and get the offset in the IO at which the
@@ -1329,10 +1380,27 @@ module ZipKit
     # _@see_ `#read_zip_straight_ahead`
     def self.read_zip_straight_ahead: (**::Hash[untyped, untyped] options) -> ::Array[ZipEntry]
 
+    # sord omit - no YARD type given for "io", using untyped
+    # sord omit - no YARD type given for "detector", using untyped
+    # sord omit - no YARD return type given, using untyped
+    def recover_entries: (untyped io, untyped detector) -> untyped
+
+    # sord omit - no YARD type given for "io", using untyped
+    # sord omit - no YARD type given for "offset", using untyped
+    # sord omit - no YARD return type given, using untyped
+    def read_signature_at: (untyped io, untyped offset) -> untyped
+
     # sord omit - no YARD type given for "entries", using untyped
     # sord omit - no YARD type given for "io", using untyped
+    # sord omit - no YARD type given for "detector", using untyped
+    # sord omit - no YARD type given for "cdir_location", using untyped
     # sord omit - no YARD return type given, using untyped
-    def read_local_headers: (untyped entries, untyped io) -> untyped
+    def read_local_headers: (
+                              untyped entries,
+                              untyped io,
+                              untyped detector,
+                              untyped cdir_location
+                            ) -> untyped
 
     # sord omit - no YARD type given for "io", using untyped
     # sord omit - no YARD return type given, using untyped
@@ -1389,8 +1457,27 @@ module ZipKit
 
     # sord omit - no YARD type given for "file_io", using untyped
     # sord omit - no YARD type given for "zip_file_size", using untyped
+    # sord omit - no YARD type given for "detector", using untyped
     # sord omit - no YARD return type given, using untyped
-    def get_eocd_offset: (untyped file_io, untyped zip_file_size) -> untyped
+    def get_eocd_offset: (untyped file_io, untyped zip_file_size, untyped detector) -> untyped
+
+    # sord omit - no YARD type given for "io", using untyped
+    # sord omit - no YARD type given for "eocd_offsets", using untyped
+    # sord omit - no YARD type given for "detector", using untyped
+    # sord omit - no YARD return type given, using untyped
+    # An archive stored inside of this one has an EOCD record too, and if its comment size happens to match we will
+    # find that one first. But its offsets count from the start of the inner archive, so it leads nowhere.
+    def pick_eocd_offset: (untyped io, untyped eocd_offsets, untyped detector) -> untyped
+
+    # sord omit - no YARD type given for "io", using untyped
+    # sord omit - no YARD type given for "eocd_offset", using untyped
+    def eocd_leads_to_central_directory?: (untyped io, untyped eocd_offset) -> bool
+
+    # sord omit - no YARD type given for "io", using untyped
+    # sord omit - no YARD type given for "offset", using untyped
+    # sord omit - no YARD type given for "cdir_end", using untyped
+    # Tells whether there is a central directory entry at the offset, which leads to an actual local header
+    def central_directory_at?: (untyped io, untyped offset, untyped cdir_end) -> bool
 
     # sord omit - no YARD type given for "of_substring", using untyped
     # sord omit - no YARD type given for "in_string", using untyped
@@ -1406,7 +1493,7 @@ module ZipKit
     # at the end. To do so, we first find all indices of the signature in the trailer
     # string, and then check whether the bytestring starting at the signature and
     # ending at the end of string satisfies that given pattern.
-    def locate_eocd_signature: (untyped in_str) -> untyped
+    def locate_eocd_signatures: (untyped in_str) -> untyped
 
     # sord omit - no YARD type given for "file_io", using untyped
     # sord omit - no YARD type given for "eocd_offset", using untyped
@@ -1463,45 +1550,1105 @@ module ZipKit
     # definition too short to be one.
     def parse_out_extra_fields: (untyped extra_fields_str) -> untyped
 
+    # Raised when an archive looks like it has been crafted to attack whoever reads it. The message
+    # explains the suspected mechanism, and how to read the archive regardless.
+    class SuspiciousArchive < ZipKit::FileReader::InvalidStructure
+      # _@param_ `anomaly` — what is wrong with the archive
+      def initialize: (Anomaly anomaly) -> void
+
+      # _@return_ — the name of the anomaly, see {SanityCheck}
+      def kind: () -> Symbol
+
+      # _@return_ — the offending entry, if the problem is with a specific entry
+      def entry: () -> ZipEntry?
+
+      # _@return_ — what we have found
+      attr_reader anomaly: Anomaly
+    end
+
+    # Raised by {SymlinkResolver} if a symlink does not lead to something inside of the archive
+    class UnsafeSymlink < ZipKit::FileReader::SuspiciousArchive
+    end
+
+    # Something which is wrong with an archive, or odd about it. Every kind of anomaly is a subclass, which knows how to
+    # detect it and explains what it is:
+    # 
+    #     Anomaly::PathTraversal.detect_all(entries: entries) #=> [#<PathTraversal ...>, ...]
+    # 
+    # Some anomalies can harm the code which reads the archive or extracts the files, and `FileReader` raises
+    # {ZipKit::FileReader::SuspiciousArchive} when it finds one. The others do not affect us. Those only get recorded, and are
+    # available from {ZipKit::FileReader::Archive#anomalies}. Use a {ZipKit::FileReader::SanityCheck} to choose what happens for every one of them.
+    # 
+    #     archive = FileReader.read_zip_structure(io: f)
+    #     archive.anomalies.each { |anomaly| logger.info { anomaly.message } }
+    #     archive.anomalies.grep(FileReader::Anomaly::LocalHeaderMismatch).map(&:entry)
+    # 
+    # To add an anomaly, create a subclass and add it to the list for the stage of reading where everything
+    # it needs is available (see {ZipKit::FileReader::AnomalyDetector}).
+    class Anomaly
+      MAX_QUOTED_CHARACTERS: untyped
+      INVISIBLE_CHARACTERS: untyped
+
+      # sord omit - no YARD type given for "message", using untyped
+      # sord omit - no YARD type given for "entry:", using untyped
+      def initialize: (untyped message, ?entry: untyped) -> void
+
+      # _@return_ — the name to use with {SanityCheck}, `:path_traversal` for a `PathTraversal`
+      def kind: () -> Symbol
+
+      # _@return_ — the name to use with {SanityCheck}, `:path_traversal` for `PathTraversal`
+      def self.kind: () -> Symbol
+
+      # _@return_ — whether it can harm the reader, or the code which extracts the files
+      def self.harmful?: () -> bool
+
+      # _@return_ — the settings which can be adjusted with {SanityCheck}. They get passed to `detect` too
+      def self.default_settings: () -> ::Hash[untyped, untyped]
+
+      # sord omit - no YARD type given for "entries:", using untyped
+      # sord omit - no YARD return type given, using untyped
+      # Finds the anomalies of this kind and yields them one by one, so that the caller can stop at the first one.
+      # 
+      # What there is to know about the archive gets passed as keyword arguments, and a subclass picks the ones it needs. This
+      # implementation is for subclasses which look at one entry at a time, they only need to provide `problem_with`
+      def self.detect: (entries: untyped) ?{ (Anomaly anomaly) -> void } -> untyped
+
+      # sord omit - no YARD type given for "**facts", using untyped
+      # Same as `detect`, but returns all of the anomalies
+      def self.detect_all: (**untyped facts) -> ::Array[Anomaly]
+
+      # Formats a filename for use in a message. What is not valid UTF-8 gets replaced with U+FFFD, so that the message can
+      # be logged or stored. The length gets limited, since a filename can take up to 64 KB
+      # 
+      # _@param_ `filename`
+      def self.quote: (String filename) -> String
+
+      # sord omit - no YARD return type given, using untyped
+      def self.harmful!: () -> untyped
+
+      # sord omit - no YARD type given for "name", using untyped
+      # sord omit - no YARD type given for "default:", using untyped
+      # sord omit - no YARD return type given, using untyped
+      def self.setting: (untyped name, default: untyped) -> untyped
+
+      # _@return_ — what is wrong, and what the attack would be if there is one
+      attr_reader message: String
+
+      # _@return_ — the entry concerned, or nil if it is about the entire archive
+      attr_reader entry: ZipKit::FileReader::ZipEntry?
+
+      # Converts filenames so that they can be compared as paths
+      module Paths
+        NEEDS_NORMALIZATION: untyped
+        TOO_MANY_COMBINING_CHARACTERS: untyped
+        IGNORED_BY_HFS: untyped
+
+        # sord omit - no YARD type given for "filename", using untyped
+        # sord omit - no YARD return type given, using untyped
+        # Makes everything inside of "dir" sort right after "dir", by having the separator sort before any other byte. That way
+        # comparing the neighbors is enough to find out what is inside of what. Storing every ancestor of every path (like
+        # PathSet does) is quadratic for "a/a/a/a/..." - and a filename has room for 32 thousand of those.
+        # 
+        # The filenames can be spelled differently if the checks for that have been disabled, so that gets evened out too.
+        def sortable: (untyped filename) -> untyped
+
+        # sord omit - no YARD type given for "filename", using untyped
+        # sord omit - no YARD return type given, using untyped
+        # Makes everything inside of "dir" sort right after "dir", by having the separator sort before any other byte. That way
+        # comparing the neighbors is enough to find out what is inside of what. Storing every ancestor of every path (like
+        # PathSet does) is quadratic for "a/a/a/a/..." - and a filename has room for 32 thousand of those.
+        # 
+        # The filenames can be spelled differently if the checks for that have been disabled, so that gets evened out too.
+        def self.sortable: (untyped filename) -> untyped
+
+        # sord omit - no YARD type given for "path", using untyped
+        # sord omit - no YARD type given for "directory_path", using untyped
+        # sord omit - no YARD return type given, using untyped
+        # Tells whether a sortable path is inside of another
+        def inside?: (untyped path, untyped directory_path) -> untyped
+
+        # sord omit - no YARD type given for "path", using untyped
+        # sord omit - no YARD type given for "directory_path", using untyped
+        # Tells whether a sortable path is inside of another
+        def self.inside?: (untyped path, untyped directory_path) -> bool
+
+        # sord omit - no YARD return type given, using untyped
+        # Finds the entries which can't all be unpacked: two with the same path, unless both are directories, and the ones which need
+        # a file to be a directory.
+        # 
+        # _@param_ `entries`
+        # 
+        # _@param_ `paths` — the sortable path of every entry
+        def each_conflict: (::Array[ZipKit::FileReader::ZipEntry] entries, ::Array[String] paths) ?{ (ZipKit::FileReader::ZipEntry first, ZipKit::FileReader::ZipEntry second, bool second_is_inside, ZipKit::FileReader::ZipEntry later) -> void } -> untyped
+
+        # sord omit - no YARD return type given, using untyped
+        # Finds the entries which can't all be unpacked: two with the same path, unless both are directories, and the ones which need
+        # a file to be a directory.
+        # 
+        # _@param_ `entries`
+        # 
+        # _@param_ `paths` — the sortable path of every entry
+        def self.each_conflict: (::Array[ZipKit::FileReader::ZipEntry] entries, ::Array[String] paths) ?{ (ZipKit::FileReader::ZipEntry first, ZipKit::FileReader::ZipEntry second, bool second_is_inside, ZipKit::FileReader::ZipEntry later) -> void } -> untyped
+
+        # sord omit - no YARD type given for "entry", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def named_as_directory?: (untyped entry) -> untyped
+
+        # sord omit - no YARD type given for "entry", using untyped
+        def self.named_as_directory?: (untyped entry) -> bool
+
+        # sord omit - no YARD type given for "filename", using untyped
+        # sord omit - no YARD return type given, using untyped
+        # Gives the same String for filenames which macOS treats as the same. APFS compares them in NFD and with full case folding, HFS+ also
+        # uses NFD but folds fewer characters. NTFS only has a table of uppercase characters, so this finds a bit more than it needs to there.
+        def fold: (untyped filename) -> untyped
+
+        # sord omit - no YARD type given for "filename", using untyped
+        # sord omit - no YARD return type given, using untyped
+        # Gives the same String for filenames which macOS treats as the same. APFS compares them in NFD and with full case folding, HFS+ also
+        # uses NFD but folds fewer characters. NTFS only has a table of uppercase characters, so this finds a bit more than it needs to there.
+        def self.fold: (untyped filename) -> untyped
+
+        # sord omit - no YARD type given for "path", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def normalize: (untyped path) -> untyped
+
+        # sord omit - no YARD type given for "path", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.normalize: (untyped path) -> untyped
+      end
+
+      # An entry which is a symlink. macOS applications have them, but if you do not expect any it is easier to refuse all of them
+      # than to find out where each one leads.
+      class Symlink < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.problem_with: (untyped entry) -> untyped
+      end
+
+      # An entry which declares sizes that are not possible
+      class SpoofedSize < ZipKit::FileReader::Anomaly
+        MAX_DEFLATE_RATIO: untyped
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.problem_with: (untyped entry) -> untyped
+      end
+
+      # A filename which leads outside of the directory the archive gets unpacked to
+      class PathTraversal < ZipKit::FileReader::Anomaly
+        DRIVE_LETTER: untyped
+        HOME_DIRECTORY: untyped
+        PARENT_COMPONENT: untyped
+        OUTSIDE_PATH: untyped
+        PERCENT_ENCODED_SEPARATORS: untyped
+        LOOKALIKES: untyped
+        LOOKALIKE: untyped
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.problem_with: (untyped entry) -> untyped
+
+        # sord omit - no YARD type given for "name", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.problem_with_start: (untyped name) -> untyped
+
+        # sord omit - no YARD type given for "name", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.problem_with_components: (untyped name) -> untyped
+
+        # sord omit - no YARD type given for "name", using untyped
+        # sord omit - no YARD return type given, using untyped
+        # Neither of these means anything to a filesystem, but there is no honest reason to have them in an archive - and
+        # filenames do get used in URLs, or converted to another encoding or form
+        def self.problem_in_disguise: (untyped name) -> untyped
+      end
+
+      # A symlink which does not lead to a file or directory in the same archive. Gets found by {ZipKit::FileReader::SymlinkResolver}, since that
+      # requires reading from the archive.
+      class UnsafeSymlink < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry", using untyped
+        # sord omit - no YARD type given for "problem", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.for: (untyped entry, untyped problem) -> untyped
+      end
+
+      # A filename which is empty, or disguises itself
+      class UnsafeFilename < ZipKit::FileReader::Anomaly
+        CONTROL_CHARACTERS: untyped
+        UNICODE_CONTROL_CHARACTERS: untyped
+        BIDI_CONTROLS: untyped
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.problem_with: (untyped entry) -> untyped
+
+        # sord omit - no YARD type given for "name", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.problem_with_bytes: (untyped name) -> untyped
+
+        # sord omit - no YARD type given for "name", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.problem_with_characters: (untyped name) -> untyped
+      end
+
+      # An entry, or an entire archive, which expands to way more data than one would expect given its size
+      class CompressionBomb < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entries:", using untyped
+        # sord omit - no YARD return type given, using untyped
+        # _@param_ `max_ratio` — how many times larger the uncompressed data may be
+        # 
+        # _@param_ `threshold` — do not look at the ratio if there are fewer uncompressed bytes than this
+        def self.detect: (entries: untyped, max_ratio: Numeric?, threshold: Integer?) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+
+      # More entries than we are prepared to read
+      class TooManyEntries < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "num_entries:", using untyped
+        # sord omit - no YARD type given for "limit:", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.detect: (num_entries: untyped, limit: untyped) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+
+      # Entries which overwrite each other on macOS and Windows, but not on Linux: their paths only differ in case, in how the characters
+      # are composed, or in characters the filesystem ignores. If they also conflict elsewhere it is a {ConflictingPaths}.
+      # 
+      # Directories do not count. "Docs/a" and "docs/b" end up in the same directory, and nothing gets lost.
+      class CasefoldConflict < ZipKit::FileReader::Anomaly
+        Paths: untyped
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entries:", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.detect: (entries: untyped) ?{ (Anomaly anomaly) -> void } -> untyped
+
+        # sord omit - no YARD type given for "first", using untyped
+        # sord omit - no YARD type given for "second", using untyped
+        # sord omit - no YARD type given for "second_is_inside", using untyped
+        def self.conflict_everywhere?: (untyped first, untyped second, untyped second_is_inside) -> bool
+
+        # sord omit - no YARD type given for "first", using untyped
+        # sord omit - no YARD type given for "second", using untyped
+        # sord omit - no YARD type given for "second_is_inside", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.describe: (untyped first, untyped second, untyped second_is_inside) -> untyped
+      end
+
+      # An entry with contents which do not match the CRC32 in the archive
+      class ChecksumMismatch < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry:", using untyped
+        # sord omit - no YARD return type given, using untyped
+        # _@param_ `actual_crc32` — the CRC32 of what we have extracted
+        def self.detect: (entry: untyped, actual_crc32: Integer) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+
+      # Entries which can't all be unpacked: the same file twice, or a file where a directory needs to be.
+      # 
+      # The same directory more than once is fine. Creating a directory is idempotent and there is no content to disagree
+      # about - and tools which merge archives (JARs, for instance) produce these a lot.
+      class ConflictingPaths < ZipKit::FileReader::Anomaly
+        Paths: untyped
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entries:", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.detect: (entries: untyped) ?{ (Anomaly anomaly) -> void } -> untyped
+
+        # sord omit - no YARD type given for "first", using untyped
+        # sord omit - no YARD type given for "second", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.describe_same_path: (untyped first, untyped second) -> untyped
+
+        # sord omit - no YARD type given for "file", using untyped
+        # sord omit - no YARD type given for "nested", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.describe_file_as_directory: (untyped file, untyped nested) -> untyped
+      end
+
+      # An entry which gets listed, but which we can't extract
+      class UnsupportedEntry < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.problem_with: (untyped entry) -> untyped
+      end
+
+      # An entry which is a directory according to its attributes and a file according to its filename, or the other way
+      # around. We go by the filename.
+      class EntryTypeMismatch < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.problem_with: (untyped entry) -> untyped
+      end
+
+      # Reading straight ahead has stopped somewhere else than at the central directory. The archive is truncated, or one of its
+      # entries is - {ZipKit::Streamer#rollback!} leaves those behind when writing a file fails. Without the central directory we
+      # can't tell where the next entry starts, so everything after that point is lost.
+      class IncompleteRecovery < ZipKit::FileReader::Anomaly
+        END_OF_ENTRIES: untyped
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entries:", using untyped
+        # sord omit - no YARD return type given, using untyped
+        # _@param_ `stopped_at` — the offset where we have expected another entry
+        # 
+        # _@param_ `following_signature` — the 4 bytes at that offset
+        def self.detect: (entries: untyped, stopped_at: Integer, following_signature: String?) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+
+      # Entries which share bytes with one another, or with the central directory
+      class OverlappingEntries < ZipKit::FileReader::Anomaly
+        MIN_LOCAL_HEADER_SIZE: untyped
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entries:", using untyped
+        # sord omit - no YARD return type given, using untyped
+        # Until the local header of an entry has been read we do not know where the data starts, but we do know the
+        # least amount of space it takes. That already gives away most of the overlaps.
+        # 
+        # _@param_ `central_directory_location` — the offset of the central directory, if it is known
+        def self.detect: (entries: untyped, ?central_directory_location: Integer?) ?{ (Anomaly anomaly) -> void } -> untyped
+
+        # _@param_ `entry`
+        # 
+        # _@return_ — the offset right after the data of the entry, as far as we can tell
+        def self.end_of: (ZipKit::FileReader::ZipEntry entry) -> Integer
+
+        # sord omit - no YARD type given for "entry", using untyped
+        # sord omit - no YARD type given for "central_directory_location", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.overlap_with_central_directory: (untyped entry, untyped central_directory_location) -> untyped
+
+        # sord omit - no YARD type given for "entry", using untyped
+        # sord omit - no YARD type given for "preceding", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.overlap_with_entry: (untyped entry, untyped preceding) -> untyped
+      end
+
+      # More entries than there is space for in the central directory
+      class SpoofedEntryCount < ZipKit::FileReader::Anomaly
+        MIN_ENTRY_SIZE: untyped
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "num_entries:", using untyped
+        # sord omit - no YARD return type given, using untyped
+        # _@param_ `central_directory_space` — how many bytes there are between the start of the central directory and the EOCD
+        def self.detect: (num_entries: untyped, central_directory_space: Integer) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+
+      # A filename which refers to something else on Windows. These are common in honest archives made elsewhere.
+      class UnportableFilename < ZipKit::FileReader::Anomaly
+        DEVICE: untyped
+        TRAILING_DOT_OR_SPACE: untyped
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.problem_with: (untyped entry) -> untyped
+      end
+
+      # The Zip64 end of central directory record says something else than the standard one. We always use the Zip64 one.
+      class Zip64EOCDMismatch < ZipKit::FileReader::Anomaly
+        FIELDS: untyped
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD return type given, using untyped
+        # _@param_ `standard_eocd_values` — number of entries, offset and size from the standard EOCD record
+        # 
+        # _@param_ `zip64_eocd_values` — same, but from the Zip64 one
+        def self.detect: (standard_eocd_values: ::Array[Integer]?, zip64_eocd_values: ::Array[Integer]?) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+
+      # A filename with a zero-width space, a word joiner or a byte order mark. The zero-width joiner and non-joiner do not
+      # count, since emoji and quite a few languages need them.
+      class InvisibleCharacters < ZipKit::FileReader::Anomaly
+        ZERO_WIDTH_CHARACTERS: untyped
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.problem_with: (untyped entry) -> untyped
+      end
+
+      # A filename with a backslash, which some programs on Windows write instead of a slash. If it leads outside of the
+      # directory the archive gets unpacked to it is a {PathTraversal}.
+      class BackslashInFilename < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.problem_with: (untyped entry) -> untyped
+      end
+
+      # A local header which says something else than the central directory entry. We only use the latter.
+      class LocalHeaderMismatch < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD return type given, using untyped
+        # _@param_ `entry` — what is in the central directory
+        # 
+        # _@param_ `local_header` — what is in the local header
+        def self.detect: (entry: ZipKit::FileReader::ZipEntry, local_header: ZipKit::FileReader::ZipEntry) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+
+      # Several places which look like an end of central directory record
+      class MultipleEOCDRecords < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD return type given, using untyped
+        # _@param_ `eocd_offsets` — the offsets of everything which looks like an EOCD record
+        def self.detect: (eocd_offsets: ::Array[Integer]) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+
+      # More end of central directory records than we are prepared to examine. The comment of each one has to reach exactly to the end of
+      # the archive, so this does not happen by accident.
+      class TooManyEOCDRecords < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD return type given, using untyped
+        # _@param_ `eocd_offsets` — the offsets of everything which looks like an EOCD record
+        # 
+        # _@param_ `max_eocd_candidates` — how many of them we examine
+        def self.detect: (eocd_offsets: ::Array[Integer], max_eocd_candidates: Integer) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+
+      # An entry with a different filename in its Info-ZIP Unicode path extra field, which we do not use
+      class UnicodePathMismatch < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.problem_with: (untyped entry) -> untyped
+      end
+
+      # An entry which gets written to wherever a symlink points, instead of where its filename says. That is the case for "link/f" if
+      # "link" is a symlink, and for another entry called "link". On macOS and Windows "LINK/f" does the same.
+      class WriteThroughSymlink < ZipKit::FileReader::Anomaly
+        Paths: untyped
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entries:", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.detect: (entries: untyped) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+
+      # Data after the end of the deflate stream of an entry, which we do not unpack
+      class ExcessCompressedData < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry:", using untyped
+        # sord omit - no YARD return type given, using untyped
+        # _@param_ `actual_compressed_size` — where the deflate stream has ended
+        def self.detect: (entry: untyped, actual_compressed_size: Integer) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+
+      # A directory which has data. Programs create the directory and ignore the data, so nobody gets to see it.
+      class DirectoryWithContents < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.problem_with: (untyped entry) -> untyped
+      end
+
+      # There is no local header where the central directory says it is, or it is damaged. Without it we do not know where the data of
+      # the entry starts, so if this does not raise the entry gets listed but can't be extracted.
+      class UnreadableLocalHeader < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry:", using untyped
+        # sord omit - no YARD return type given, using untyped
+        # _@param_ `error` — what went wrong when reading the local header
+        def self.detect: (entry: untyped, error: StandardError) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+
+      # A filename with path components which do not lead anywhere, like "./a" or "a//b"
+      class RedundantPathComponent < ZipKit::FileReader::Anomaly
+        CURRENT_DIRECTORY_COMPONENT: untyped
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.problem_with: (untyped entry) -> untyped
+      end
+
+      # A second central directory, complete with entries which are in the archive. The central directory of an archive
+      # which is stored inside of this one does not count, since its entries do not lead anywhere.
+      class PlantedCentralDirectory < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD return type given, using untyped
+        # _@param_ `central_directory_location` — where the archive says it is, and what we have read
+        # 
+        # _@param_ `second_central_directory_location` — where the other one is
+        def self.detect: (central_directory_location: Integer, second_central_directory_location: Integer?) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+
+      # A filename which is neither ASCII nor UTF-8. Whether it has been flagged as UTF-8 does not matter, since archives made on
+      # macOS do not have the flag.
+      class UnknownFilenameEncoding < ZipKit::FileReader::Anomaly
+        UTF8_FLAG: untyped
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.problem_with: (untyped entry) -> untyped
+      end
+
+      # An entry which inflates to less data than it declares. We stop inflating once there is more than it declares.
+      class UncompressedSizeMismatch < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entry:", using untyped
+        # sord omit - no YARD return type given, using untyped
+        # _@param_ `actual_uncompressed_size` — how many bytes we have extracted
+        def self.detect: (entry: untyped, actual_uncompressed_size: Integer) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+
+      # More uncompressed data than we are prepared to unpack
+      class ExcessiveUncompressedSize < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "entries:", using untyped
+        # sord omit - no YARD type given for "limit:", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.detect: (entries: untyped, limit: untyped) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+
+      # A central directory which is larger than what we are prepared to read into memory
+      class OversizedCentralDirectory < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "central_directory_size:", using untyped
+        # sord omit - no YARD type given for "limit:", using untyped
+        # sord omit - no YARD return type given, using untyped
+        def self.detect: (central_directory_size: untyped, limit: untyped) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+
+      # Several end of central directory records, each one leading to a central directory of its own. An archive can legitimately
+      # contain something which merely resembles such a record, for example when it has another archive stored
+      # inside - see {MultipleEOCDRecords}. But if several of them lead somewhere it can't be an accident.
+      class CompetingCentralDirectories < ZipKit::FileReader::Anomaly
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD return type given, using untyped
+        # _@param_ `usable_eocd_offsets` — the offsets of the EOCD records which lead to a central directory
+        def self.detect: (usable_eocd_offsets: ::Array[Integer]) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+
+      # A central directory with more entries than the archive declares. Some programs only store the lower 16 bits of the entry
+      # count if there are more than 65535 entries.
+      class ExcessCentralDirectoryEntries < ZipKit::FileReader::Anomaly
+        SIGNATURE: untyped
+        MAX_QUOTED_CHARACTERS: untyped
+        INVISIBLE_CHARACTERS: untyped
+
+        # sord omit - no YARD type given for "num_entries:", using untyped
+        # sord omit - no YARD return type given, using untyped
+        # _@param_ `following_signature` — the 4 bytes which follow the last of the central directory entries
+        def self.detect: (num_entries: untyped, following_signature: String?) ?{ (Anomaly anomaly) -> void } -> untyped
+      end
+    end
+
+    # What {ZipKit::FileReader} has found in an archive: the entries, and everything which is odd about it.
+    # 
+    #     archive = FileReader.read_zip_structure(io: f)
+    #     archive.anomalies.each { |anomaly| logger.info { anomaly.message } }
+    #     archive.select(&:file?).each { |entry| ... }
+    # 
+    # It is Enumerable, and can be used like the Array of entries in most of the places where one is expected.
+    class Archive
+      include Enumerable
+
+      # _@param_ `entries`
+      # 
+      # _@param_ `anomalies`
+      def initialize: (::Array[ZipKit::FileReader::ZipEntry] entries, ::Array[ZipKit::FileReader::Anomaly] anomalies) -> void
+
+      def each: () ?{ (ZipKit::FileReader::ZipEntry entry) -> void } -> (::Enumerator[untyped] | self)
+
+      # sord omit - no YARD type given for "*index", using untyped
+      # sord omit - no YARD return type given, using untyped
+      # Same as `Array#[]`
+      def []: (*untyped index) -> untyped
+
+      # sord omit - no YARD type given for "*n", using untyped
+      # sord omit - no YARD return type given, using untyped
+      # Same as `Array#last`
+      def last: (*untyped n) -> untyped
+
+      # _@return_ — the number of entries
+      def length: () -> Integer
+
+      # _@return_ — whether there are no entries
+      def empty?: () -> bool
+
+      # Permits `first, second = archive` and `other_entries + archive`
+      def to_ary: () -> ::Array[ZipKit::FileReader::ZipEntry]
+
+      # sord omit - no YARD return type given, using untyped
+      # An archive can have a lot of entries, and all of them would end up in the messages of a NoMethodError
+      def inspect: () -> untyped
+
+      # _@return_ — the entries, in the order they are listed in the archive
+      attr_reader entries: ::Array[ZipKit::FileReader::ZipEntry]
+
+      # _@return_ — what is odd about the archive but did not make the reader raise, see
+      # {ZipKit::FileReader::SanityCheck}. At most 100 of every kind.
+      attr_reader anomalies: ::Array[ZipKit::FileReader::Anomaly]
+    end
+
+    # Decides what {ZipKit::FileReader} does about every kind of {ZipKit::FileReader::Anomaly}: raise, record it in
+    # {ZipKit::FileReader::Archive#anomalies}, or not even look for it. Start with one of the stock ones and adjust it:
+    # 
+    #     UPLOADS = FileReader::SanityCheck.default
+    #       .raise_on(:too_many_entries, limit: 10_000)
+    #       .raise_on(:excessive_uncompressed_size, limit: 5 * 1024**3)
+    #       .record(:unknown_filename_encoding)
+    #       .ignore(:casefold_conflict, :unportable_filename)
+    # 
+    #     FileReader.read_zip_structure(io: f, validate: UPLOADS)
+    # 
+    # What you do not mention stays as it was. A SanityCheck never changes, every method returns a new one - so it is safe to
+    # keep in a constant, and there is no way to turn off a check for everybody by accident.
+    # 
+    # If you do not need to adjust anything, `validate:` takes these too:
+    # 
+    # * `:raise` - same as {.default}
+    # * `:record` - same as {.record_all}
+    # * `:VERY_DANGEROUSLY_IGNORE` - same as {.very_dangerously_ignore_all}
+    # 
+    # ## Anomalies which raise by default
+    # 
+    # * `:overlapping_entries` - entries share bytes with each other or with the central directory
+    # * `:compression_bomb` - an entry or the archive expands to more than `max_ratio` times its size (200). Only looks at
+    #    what is larger than `threshold` bytes (100 MB), since small files which compress extremely well are common and harmless
+    # * `:excessive_uncompressed_size` - all the entries take more than `limit` bytes. There is no limit by default, set it to the
+    #    amount of storage you are prepared to spend
+    # * `:too_many_entries` - more than `limit` entries (500 thousand)
+    # * `:oversized_central_directory` - a central directory of more than `limit` bytes (128 MB). It gets read into memory in one go
+    # * `:spoofed_entry_count` - more entries than the central directory has room for
+    # * `:spoofed_size` - an entry declares sizes which are not possible
+    # * `:uncompressed_size_mismatch` - an entry inflates to more or less than it declares
+    # * `:checksum_mismatch` - the extracted data does not match the CRC32
+    # * `:planted_central_directory`, `:competing_central_directories`, `:too_many_eocd_records` - there is more than one
+    #    central directory which leads to files in the archive. Archives stored inside of the archive do not count
+    # * `:unreadable_local_header` - an entry is not where the central directory says it is, or its header is damaged. If this does not raise
+    #    the entry gets listed, but `extractor_from` raises {ZipKit::FileReader::LocalHeaderPending} for it
+    # * `:path_traversal` - a filename leads outside of the directory the archive gets unpacked to: absolute paths, drive letters, "~",
+    #    and "..", even if it is encoded or made of lookalike characters
+    # * `:write_through_symlink` - an entry would get written to wherever a symlink points
+    # * `:unsafe_filename` - a filename is empty, has control characters, or more than 30 combining characters in a row
+    # * `:backslash_in_filename` - some programs on Windows use a backslash as the directory separator. Record this to accept their
+    #    archives, and decide for yourself whether `a\b` is a file or a directory with a file in it
+    # * `:redundant_path_component` - a filename has empty or "." path components, like `./a` or `a//b`
+    # * `:unknown_filename_encoding` - a filename is neither ASCII nor valid UTF-8. Whether it is flagged as UTF-8 does not matter,
+    #    archives made on macOS do not have the flag. Record this to accept archives which use legacy encodings
+    # * `:conflicting_paths` - two entries unpack to the same path, or need a file to be a directory. Gets recorded when reading straight
+    #    ahead, since that also finds the entries which have been left out of the central directory
+    # * `:casefold_conflict` - same, but only on macOS and Windows: `Readme` and `README`, or `é` as one character and as `e` with an
+    #    accent. Archives made on Linux can have these for honest reasons, so ignore it if you do not unpack to such a filesystem
+    # 
+    # ## Anomalies which get recorded by default, since they do not harm us
+    # 
+    # * `:multiple_eocd_records`, `:zip64_eocd_mismatch`, `:excess_central_directory_entries`, `:local_header_mismatch`,
+    #   `:unicode_path_mismatch`, `:entry_type_mismatch`, `:directory_with_contents`, `:invisible_characters`,
+    #   `:unportable_filename`, `:excess_compressed_data`, `:incomplete_recovery`
+    # * `:symlink` - an entry is a symlink. Zipped macOS applications have these. If you do not expect any, refuse them
+    #   with `SanityCheck.default.raise_on(:symlink)`
+    # * `:unsupported_entry` - an entry is encrypted, or uses a compression method we do not know. `extractor_from` raises
+    #    {ZipKit::FileReader::UnsupportedFeature} for it. Use `raise_on` to find out before you extract the others
+    class SanityCheck
+      Anomaly: untyped
+      ANOMALIES: untyped
+      DEFAULT: untyped
+      RECORD_ALL: untyped
+      IGNORE_ALL: untyped
+
+      # Raises for everything which can harm the reader or the code which extracts the files, and records the rest
+      def self.default: () -> SanityCheck
+
+      # Looks for everything but never raises because of an anomaly. For looking into what is wrong with an archive.
+      def self.record_all: () -> SanityCheck
+
+      # Does not look for anything. This is for when you know where the archive comes from, it is broken, and you have to get at whatever is
+      # still in it. There are no limits either: a ZIP bomb _will_ go off, and filenames can lead anywhere.
+      def self.very_dangerously_ignore_all: () -> SanityCheck
+
+      # _@param_ `option` — the value of the `validate:` option
+      def self.from: ((Symbol | SanityCheck) option) -> SanityCheck
+
+      # _@param_ `kind` — the name of an anomaly
+      # 
+      # _@return_ — whether it is possible to choose what happens
+      def self.adjustable?: (Symbol kind) -> bool
+
+      # sord omit - no YARD type given for "fallback", using untyped
+      # sord omit - no YARD type given for "reactions", using untyped
+      # sord omit - no YARD type given for "settings", using untyped
+      def initialize: (untyped fallback, ?untyped reactions, ?untyped settings) -> void
+
+      # Raise {ZipKit::FileReader::SuspiciousArchive} for these. Works for the anomalies which only get recorded by default too.
+      # 
+      # _@param_ `kinds` — names of anomalies
+      # 
+      # _@param_ `settings` — adjusts the settings of the anomaly, if it has any. `nil` removes a limit
+      # 
+      # _@return_ — a new one
+      def raise_on: (*::Array[Symbol] kinds, **::Hash[untyped, untyped] settings) -> SanityCheck
+
+      # Do not raise for these, but add them to {ZipKit::FileReader::Archive#anomalies}
+      def record: (*::Array[Symbol] kinds, **::Hash[untyped, untyped] settings) -> SanityCheck
+
+      # Do not look for these at all
+      # 
+      # _@param_ `kinds` — names of anomalies
+      # 
+      # _@return_ — a new one
+      def ignore: (*::Array[Symbol] kinds) -> SanityCheck
+
+      # _@param_ `anomaly` — the name of an anomaly, or its class
+      # 
+      # _@return_ — `:raise`, `:record` or `:ignore`
+      def reaction_to: ((Symbol | Class) anomaly) -> Symbol
+
+      # _@param_ `anomaly` — the name of an anomaly, or its class
+      # 
+      # _@return_ — the settings of the anomaly
+      def settings_for: ((Symbol | Class) anomaly) -> ::Hash[untyped, untyped]
+
+      # sord omit - no YARD return type given, using untyped
+      def inspect: () -> untyped
+
+      # sord omit - no YARD type given for "reaction", using untyped
+      # sord omit - no YARD type given for "kinds", using untyped
+      # sord omit - no YARD type given for "settings", using untyped
+      # sord omit - no YARD return type given, using untyped
+      def with: (untyped reaction, untyped kinds, untyped settings) -> untyped
+
+      # sord omit - no YARD type given for "anomaly", using untyped
+      # sord omit - no YARD return type given, using untyped
+      def resolve: (untyped anomaly) -> untyped
+
+      # sord omit - no YARD type given for "settings", using untyped
+      # sord omit - no YARD type given for "anomaly_class", using untyped
+      # sord omit - no YARD return type given, using untyped
+      def checked: (untyped settings, untyped anomaly_class) -> untyped
+    end
+
     # Rubocop: convention: Missing top-level class documentation comment.
     class StoredReader
       # sord omit - no YARD type given for "from_io", using untyped
-      # sord omit - no YARD type given for "compressed_data_size", using untyped
-      def initialize: (untyped from_io, untyped compressed_data_size) -> void
+      # sord omit - no YARD type given for "entry", using untyped
+      # sord omit - no YARD type given for "detector", using untyped
+      def initialize: (untyped from_io, untyped entry, untyped detector) -> void
 
       # sord omit - no YARD type given for "n_bytes", using untyped
       # sord omit - no YARD return type given, using untyped
       def extract: (?untyped n_bytes) -> untyped
 
       def eof?: () -> bool
+
+      # _@return_ — what is odd about the data but did not raise. Complete once we are at `eof?`
+      def anomalies: () -> ::Array[ZipKit::FileReader::Anomaly]
+
+      # sord omit - no YARD return type given, using untyped
+      def detect_anomalies: () -> untyped
+    end
+
+    # Looks for anomalies, and decides what to do with the ones it finds: raise, record it, or nothing
+    class AnomalyDetector
+      Anomaly: untyped
+      END_OF_ARCHIVE: untyped
+      CENTRAL_DIRECTORY_LOCATION: untyped
+      CENTRAL_DIRECTORY: untyped
+      ENTRIES: untyped
+      RECOVERED_ENTRIES: untyped
+      MISSING_LOCAL_HEADER: untyped
+      LOCAL_HEADER: untyped
+      STORED_DATA: untyped
+      DEFLATED_DATA: untyped
+      MAX_RECORDED_PER_KIND: untyped
+
+      # _@param_ `sanity_check` — tells which anomalies raise, and which ones to look for
+      def initialize: (ZipKit::FileReader::SanityCheck sanity_check) -> void
+
+      # _@param_ `anomaly_classes` — what to look for
+      # 
+      # _@param_ `facts` — everything known about the archive at this point, see {ZipKit::FileReader::Anomaly.detect}
+      def detect: (::Array[Class] anomaly_classes, **::Hash[untyped, untyped] facts) -> void
+
+      # Tells whether we can skip collecting the facts for an anomaly
+      # 
+      # _@param_ `anomaly_class`
+      def ignores?: (Class anomaly_class) -> bool
+
+      # _@param_ `anomaly_class`
+      def raises_on?: (Class anomaly_class) -> bool
+
+      # sord omit - no YARD type given for "anomaly_class", using untyped
+      def enough_of?: (untyped anomaly_class) -> bool
+
+      # sord omit - no YARD type given for "anomaly", using untyped
+      # sord omit - no YARD return type given, using untyped
+      def record: (untyped anomaly) -> untyped
+
+      # _@return_ — the ones we did not raise for
+      attr_reader anomalies: ::Array[ZipKit::FileReader::Anomaly]
     end
 
     # Rubocop: convention: Missing top-level class documentation comment.
     class InflatingReader
+      Anomaly: untyped
+      MAX_INFLATED_BYTES: untyped
+      COMPRESSED_SLICE_SIZE: untyped
+
       # sord omit - no YARD type given for "from_io", using untyped
-      # sord omit - no YARD type given for "compressed_data_size", using untyped
-      # sord omit - no YARD type given for "uncompressed_data_size", using untyped
-      def initialize: (untyped from_io, untyped compressed_data_size, untyped uncompressed_data_size) -> void
+      # sord omit - no YARD type given for "entry", using untyped
+      # sord omit - no YARD type given for "detector", using untyped
+      def initialize: (untyped from_io, untyped entry, untyped detector) -> void
 
       # sord omit - no YARD type given for "n_bytes", using untyped
       # sord omit - no YARD return type given, using untyped
       def extract: (?untyped n_bytes) -> untyped
 
       def eof?: () -> bool
+
+      # _@return_ — what is odd about the data but did not raise. Complete once we are at `eof?`
+      def anomalies: () -> ::Array[ZipKit::FileReader::Anomaly]
+
+      # sord omit - no YARD return type given, using untyped
+      def unread: () -> untyped
+
+      # sord omit - no YARD return type given, using untyped
+      def pending: () -> untyped
+
+      # sord omit - no YARD type given for "n_bytes", using untyped
+      # sord omit - no YARD return type given, using untyped
+      def read_compressed: (untyped n_bytes) -> untyped
+
+      # sord omit - no YARD return type given, using untyped
+      def detect_anomalies: () -> untyped
+
+      # sord omit - no YARD return type given, using untyped
+      # When given a block, `inflate` can return once it is out of input while zlib still has output pending - up to
+      # the entire contents of a small entry. More input would push it out, but at the end of the data there is none
+      def drain_inflater: () -> untyped
+
+      # sord omit - no YARD return type given, using untyped
+      def raise_truncated: () -> untyped
+    end
+
+    # Finds out where the symlinks in an archive lead, and raises if one leads anywhere but to a file or directory
+    # which is in the same archive:
+    # 
+    #     archive = FileReader.read_zip_structure(io: f)
+    #     symlinks = FileReader::SymlinkResolver.new(entries: archive, io: f)
+    #     entries.select(&:symlink?).each do |entry|
+    #       symlinks.realpath(entry) #=> "Versions/A/Resources"
+    #     end
+    # 
+    # A symlink can't be judged by its own target. If "a" is a link to "." then "a/../f" looks like it is the same as "f",
+    # but the OS follows "a" first and ends up outside of the directory the archive has been unpacked to. So we need all
+    # the entries of the archive, and do the same as the OS does.
+    # 
+    # The result holds for the archive as a whole. If you create symlinks when unpacking, do it into an empty directory and
+    # create them after you have written all of the files - so that nothing gets written through them.
+    class SymlinkResolver
+      MAX_PATH_SIZE: untyped
+      MAX_LINKS_TO_FOLLOW: untyped
+
+      # sord duck - #seek looks like a duck type, replacing with untyped
+      # sord duck - #read looks like a duck type with an equivalent RBS interface, replacing with _Reader
+      # _@param_ `entries` — all the entries of the archive. Their local headers must have been read
+      # 
+      # _@param_ `io` — the IO the entries have been read from
+      def initialize: (entries: ::Enumerable[ZipKit::FileReader::ZipEntry], io: (untyped | _Reader)) -> void
+
+      # Returns the path the symlink leads to once all the symlinks on the way there have been followed. It is the
+      # path of a file or a directory in the archive - a directory gets returned without the trailing slash, and
+      # is not guaranteed to have its own entry. The root of the archive is ".".
+      # 
+      # _@param_ `entry` — a symlink, one of the entries given to the constructor
+      # 
+      # _@return_ — the path relative to the root of the archive, in binary encoding like {ZipEntry#filename}
+      def realpath: (ZipKit::FileReader::ZipEntry entry) -> String
+
+      # sord omit - no YARD type given for "entry", using untyped
+      # sord omit - no YARD type given for "depth", using untyped
+      # sord omit - no YARD return type given, using untyped
+      # _@param_ `requested_entry` — the symlink the caller has asked about, `entry` can be another one which is on the way
+      def resolve: (untyped entry, untyped requested_entry, untyped depth) -> untyped
+
+      # sord omit - no YARD type given for "path", using untyped
+      # sord omit - no YARD type given for "requested_entry", using untyped
+      # sord omit - no YARD type given for "depth", using untyped
+      # sord omit - no YARD return type given, using untyped
+      def follow: (untyped path, untyped requested_entry, untyped depth) -> untyped
+
+      # sord omit - no YARD type given for "entry", using untyped
+      # sord omit - no YARD type given for "requested_entry", using untyped
+      # sord omit - no YARD return type given, using untyped
+      def read_target: (untyped entry, untyped requested_entry) -> untyped
+
+      # sord omit - no YARD type given for "path", using untyped
+      # Directories do not need to have an entry. Storing all the ancestors of every path would be
+      # quadratic for "a/a/a/a/...", but in a sorted list whatever is inside of the directory comes right after it.
+      def directory_at?: (untyped path) -> bool
+
+      # sord omit - no YARD type given for "path", using untyped
+      # sord omit - no YARD return type given, using untyped
+      def parent_of: (untyped path) -> untyped
+
+      # sord omit - no YARD type given for "entry", using untyped
+      # sord omit - no YARD return type given, using untyped
+      def path_of: (untyped entry) -> untyped
+
+      # sord omit - no YARD type given for "path", using untyped
+      # sord omit - no YARD return type given, using untyped
+      def quote: (untyped path) -> untyped
+
+      # sord omit - no YARD type given for "entry", using untyped
+      # sord omit - no YARD type given for "problem", using untyped
+      # sord omit - no YARD return type given, using untyped
+      def unsafe!: (untyped entry, untyped problem) -> untyped
+
+      class Resolved < Struct
+        # Returns the value of attribute path
+        attr_accessor path: Object
+
+        # Returns the value of attribute num_links
+        attr_accessor num_links: Object
+      end
     end
 
     # Represents a file within the ZIP archive being read. This is different from
     # the Entry object used in Streamer for ZIP writing, since during writing more
     # data can be kept in memory for immediate use.
     class ZipEntry
+      UNIX_HOSTS: untyped
+      TYPE_MASK: untyped
+      TYPE_SYMLINK: untyped
+      TYPE_DIRECTORY: untyped
+      TYPE_FILE: untyped
+      SPECIAL_TYPES: untyped
+      KNOWN_TYPES: untyped
+
       # sord omit - no YARD type given for "from_io", using untyped
       # Returns a reader for the actual compressed data of the entry.
       # 
       #   reader = entry.extractor_from(source_file)
       #   outfile << reader.extract(512 * 1024) until reader.eof?
       # 
+      # The reader raises {InvalidStructure} if the data is damaged or ends prematurely, and {SuspiciousArchive} if it does not inflate
+      # to the declared uncompressed size or does not match the CRC32 - unless the {SanityCheck} used for reading the archive says otherwise.
+      # A CRC32 mismatch, or too little data, can only be found out at the very end, once you already have most of the data - so do not
+      # use what you have extracted until the reader is at `eof?`. For an empty entry a CRC32 mismatch raises right away.
+      # 
+      # The argument of `extract` is how many bytes of _compressed_ data to read, and those can inflate to a thousand times as much.
+      # So a single call returns about 16 MB at most (or about as many bytes as you have asked to read, if that is more), and the next
+      # one picks up from there. Without an argument `extract` returns everything that is left, however much that is.
+      # 
+      # What is odd about the data but does not raise is available from the `anomalies` of the reader once it is at `eof?`
+      # 
       # _@return_ — the reader for the data
       def extractor_from: (untyped from_io) -> (StoredReader | InflatingReader)
+
+      # Tells why we can't extract the entry. This is known without reading the local headers. To refuse archives which have
+      # such entries use `SanityCheck.default.raise_on(:unsupported_entry)`
+      # 
+      # _@return_ — nil if we can extract it
+      def unsupported_feature: () -> String?
+
+      # Tells whether the entry is a symbolic link. The contents of such an entry is the path the link points to.
+      # 
+      # The information about the type of the entry is only available from the central directory, so for entries
+      # you get from `read_zip_straight_ahead` this is always `false`.
+      def symlink?: () -> bool
+
+      # Tells whether the entry is a directory. We go by the trailing slash of the filename, since
+      # that is what the ZIP specification prescribes and it is always available
+      def directory?: () -> bool
+
+      # Tells whether the attributes of the entry say that it is a directory while the filename says it is a file, or
+      # the other way around
+      def ambiguous_type?: () -> bool
+
+      # Tells whether the entry is a device, a named pipe or a socket
+      def special_file?: () -> bool
+
+      # Tells whether the entry is a regular file - so not a directory, not a symlink, and not a special file
+      def file?: () -> bool
+
+      # Returns the permissions of the entry, for use with `File.chmod`. This does not include the setuid, setgid
+      # and sticky bits, use {#special_permissions?} to find out if there are any.
+      # 
+      # _@return_ — the permissions, or nil if the archive does not have them
+      def unix_permissions: () -> Integer?
+
+      # Tells whether the entry has the setuid, setgid or sticky bit set. An executable with setuid or setgid runs
+      # with the privileges of its owner, no matter who starts it.
+      def special_permissions?: () -> bool
+
+      # sord duck - #seek looks like a duck type, replacing with untyped
+      # sord duck - #read looks like a duck type with an equivalent RBS interface, replacing with _Reader
+      # Reads where the symlink points to. This is what is in the archive verbatim and can be _anything_, including
+      # an absolute path. Use {SymlinkResolver} to find out where it leads, and whether it is safe to create.
+      # 
+      # _@param_ `from_io` — the IO the entry has been read from
+      # 
+      # _@return_ — the target of the symlink, in binary encoding
+      def symlink_target_from: ((untyped | _Reader) from_io) -> String
 
       # _@return_ — at what offset you should start reading
       # for the compressed data in your original IO object
@@ -1514,6 +2661,10 @@ module ZipKit
       # by bit 3 in the GP flags).
       def uses_data_descriptor?: () -> bool
 
+      # Tells whether the entry is encrypted (this is defined
+      # by bit 0 in the GP flags). We can't extract those.
+      def encrypted?: () -> bool
+
       # sord infer - inferred type of parameter "offset" as Integer using getter's return type
       # sord omit - no YARD return type given, using untyped
       # Sets the offset at which the compressed data for this file starts in the ZIP.
@@ -1523,6 +2674,15 @@ module ZipKit
       #     entry.compressed_data_offset = reader.get_compressed_data_offset(io: file,
       #            local_file_header_offset: entry.local_header_offset)
       def compressed_data_offset=: (Integer offset) -> untyped
+
+      # sord omit - no YARD return type given, using untyped
+      # The upper half of the attributes is only defined to be the Unix mode for Unix-like hosts. But there are
+      # archivers which say they are on DOS and store it regardless (p7zip did), and there are programs which use it
+      # without looking at the host. So for the other hosts we believe the mode if it has a valid file type.
+      def unix_mode: () -> untyped
+
+      # sord omit - no YARD return type given, using untyped
+      def unix_type: () -> untyped
 
       # _@return_ — bit-packed version signature of the program that made the archive
       attr_accessor made_by: Integer
@@ -1569,6 +2729,11 @@ module ZipKit
 
       # _@return_ — the file comment
       attr_accessor comment: String
+
+      # _@return_ — the filename from the Info-ZIP Unicode path extra field, if there is one
+      attr_accessor unicode_path: String?
+
+      attr_accessor sanity_check: SanityCheck
     end
   end
 
@@ -1598,7 +2763,7 @@ module ZipKit
     # _@param_ `options_for_zip_reader` — any additional options to give to
     # 
     # _@return_ — metadata about the
-    def self.files_within_zip_at: (String uri, ?reader_class: Class, **::Hash[untyped, untyped] options_for_zip_reader) -> ::Array[ZipKit::FileReader::ZipEntry]
+    def self.files_within_zip_at: (String uri, ?reader_class: Class, **::Hash[untyped, untyped] options_for_zip_reader) -> ZipKit::FileReader::Archive
   end
 
   # A simple stateful class for keeping track of a CRC32 value through multiple writes
@@ -2147,7 +3312,7 @@ module ZipKit
     # 
     # _@param_ `path` — the path to make unique
     # 
-    # _@param_ `while_included_in` — an object that stores the list of already used paths
+    # _@param_ `while_included_in` — an object that stores the list of already used paths. If it responds to `include_ignoring_case?` (like {ZipKit::PathSet} does) "Readme.txt" is a duplicate of "README.txt" too
     # 
     # _@return_ — the path as is, or with the suffix required to make it unique
     def self.call: (String path, untyped while_included_in) -> String
