@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 # More end of central directory records than we are prepared to examine. Normally the comment of each one has to reach exactly to
-# the end of the archive, so this does not happen by accident. If none of them does we count every signature.
+# the end of the archive, so this does not happen by accident. If none of them does we count every signature after the start of
+# the central directory.
 class ZipKit::FileReader::Anomaly::TooManyEOCDRecords < ZipKit::FileReader::Anomaly
   harmful!
 

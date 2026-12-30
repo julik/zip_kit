@@ -395,13 +395,7 @@ class ZipKit::FileReader
     zip_file_size = io.size
     eocd_offset = get_eocd_offset(io, zip_file_size, detector)
 
-    zip64_end_of_cdir_location = get_zip64_eocd_location(io, eocd_offset)
-    num_files, cdir_location, cdir_size =
-      if zip64_end_of_cdir_location
-        num_files_and_central_directory_offset_zip64(io, zip64_end_of_cdir_location, eocd_offset)
-      else
-        num_files_and_central_directory_offset(io, eocd_offset)
-      end
+    num_files, cdir_location, cdir_size, zip64_end_of_cdir_location = read_end_of_central_directory(io, eocd_offset)
 
     # The central directory has to end before the Zip64 EOCD record, or before the EOCD if there is none
     cdir_end = zip64_end_of_cdir_location || eocd_offset
@@ -874,8 +868,11 @@ class ZipKit::FileReader
 
     eocd_offset = usable.last
     after_fixed_fields = eocd_offset - tail_offset + SIZE_OF_USABLE_EOCD_RECORD
+    # Archives stored inside of this one have EOCD records too, and there can be hundreds of them (think Word documents).
+    # Those are all in front of the central directory
+    _num_files, cdir_location = read_end_of_central_directory(io, eocd_offset)
     detector.detect(AnomalyDetector::DAMAGED_END_OF_ARCHIVE,
-      eocd_offsets: eocd_offsets,
+      eocd_offsets: eocd_offsets.select { |offset| offset >= cdir_location },
       usable_eocd_offsets: usable,
       max_eocd_candidates: MAX_EOCD_CANDIDATES,
       declared_comment_size: tail.unpack1("@#{after_fixed_fields}v"),
@@ -883,14 +880,20 @@ class ZipKit::FileReader
     eocd_offset
   end
 
-  def eocd_leads_to_central_directory?(io, eocd_offset)
+  # The last value is the offset of the Zip64 EOCD record, or nil if there is none
+  def read_end_of_central_directory(io, eocd_offset)
     zip64_eocd_offset = get_zip64_eocd_location(io, eocd_offset)
-    num_files, cdir_location, _cdir_size =
+    num_files, cdir_location, cdir_size =
       if zip64_eocd_offset
         num_files_and_central_directory_offset_zip64(io, zip64_eocd_offset, eocd_offset)
       else
         num_files_and_central_directory_offset(io, eocd_offset)
       end
+    [num_files, cdir_location, cdir_size, zip64_eocd_offset]
+  end
+
+  def eocd_leads_to_central_directory?(io, eocd_offset)
+    num_files, cdir_location, _cdir_size, zip64_eocd_offset = read_end_of_central_directory(io, eocd_offset)
     cdir_end = zip64_eocd_offset || eocd_offset
     return cdir_location == cdir_end if num_files.zero?
     central_directory_at?(io, cdir_location, cdir_end)

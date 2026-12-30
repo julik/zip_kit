@@ -277,6 +277,33 @@ class FileReaderTest < TestCase
       assert_equal [:multiple_eocd_records, :eocd_comment_size_mismatch], archive.anomalies.map(&:kind)
     end
 
+    test "reads an archive with hundreds of stored archives inside" do
+      document = zip_with_files(["word/document.xml"])
+      buf = StringIO.new
+      filenames = (1..600).map { |n| "#{n}.docx" }
+      ZipKit::Streamer.open(buf) do |zip|
+        filenames.each { |filename| zip.write_stored_file(filename) { |sink| sink << document } }
+      end
+      zip = buf.string.b
+      tail = zip.byteslice(-65_557, 65_557)
+      assert_operator tail.scan("PK\x05\x06".b).length, :>, 16
+
+      io = StringIO.new(zip + "\r\n--boundary--\r\n".b)
+      archive = ZipKit::FileReader.read_zip_structure(io: io)
+      assert_equal filenames, archive.map(&:filename)
+      assert_equal document, archive.last.extractor_from(io).extract
+      assert_equal [:eocd_comment_size_mismatch], archive.anomalies.map(&:kind)
+    end
+
+    test "refuses more signatures after the central directory than we examine" do
+      zip = zip_with_files
+      eocd = zip.byteslice(-22, 22)
+      error = assert_raises(ZipKit::FileReader::SuspiciousArchive) do
+        ZipKit::FileReader.read_zip_structure(io: StringIO.new(zip.byteslice(0..-23) + "PK\x05\x06".b * 16 + eocd + "junk".b))
+      end
+      assert_equal :too_many_eocd_records, error.kind
+    end
+
     test "refuses several EOCD records which lead to a central directory" do
       zip = zip_with_files
       error = assert_raises(ZipKit::FileReader::SuspiciousArchive) do

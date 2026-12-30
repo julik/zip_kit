@@ -1709,6 +1709,13 @@ end, T.untyped)
 
     # sord omit - no YARD type given for "io", using untyped
     # sord omit - no YARD type given for "eocd_offset", using untyped
+    # sord omit - no YARD return type given, using untyped
+    # The last value is the offset of the Zip64 EOCD record, or nil if there is none
+    sig { params(io: T.untyped, eocd_offset: T.untyped).returns(T.untyped) }
+    def read_end_of_central_directory(io, eocd_offset); end
+
+    # sord omit - no YARD type given for "io", using untyped
+    # sord omit - no YARD type given for "eocd_offset", using untyped
     sig { params(io: T.untyped, eocd_offset: T.untyped).returns(T::Boolean) }
     def eocd_leads_to_central_directory?(io, eocd_offset); end
 
@@ -2370,7 +2377,8 @@ end, T.untyped)
       end
 
       # More end of central directory records than we are prepared to examine. Normally the comment of each one has to reach exactly to
-      # the end of the archive, so this does not happen by accident. If none of them does we count every signature.
+      # the end of the archive, so this does not happen by accident. If none of them does we count every signature after the start of
+      # the central directory.
       class TooManyEOCDRecords < ZipKit::FileReader::Anomaly
         MAX_QUOTED_CHARACTERS = T.let(128, T.untyped)
         INVISIBLE_CHARACTERS = T.let(/[\u0080-\u009F\u2028\u2029\u202A-\u202E\u2066-\u2069\u200B\u2060\uFEFF]/, T.untyped)
