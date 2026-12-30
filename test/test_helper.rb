@@ -18,6 +18,7 @@ require_relative "support/puma_server"
 require_relative "support/allocation_assertions"
 require_relative "support/raise_assertions"
 require_relative "support/complexity_assertions"
+require_relative "support/archive_assertions"
 
 class TestCase < Minitest::Test
   extend DescriptiveTests
@@ -25,6 +26,7 @@ class TestCase < Minitest::Test
   include AllocationAssertions
   include RaiseAssertions
   include ComplexityAssertions
+  include ArchiveAssertions
 
   def teardown
     ManagedTempfile.prune!

@@ -173,6 +173,7 @@ class StreamerTest < TestCase
 
     assert_equal f.size, per_filename["compressed-file.bin"].bytesize
     assert_equal Digest::SHA1.hexdigest(f.read), Digest::SHA1.hexdigest(per_filename["compressed-file.bin"])
+    assert_no_anomalies(zip_file)
   end
 
   test "can write and then read an empty directory" do
@@ -196,6 +197,7 @@ class StreamerTest < TestCase
     end
 
     assert_equal 154, per_filename["Tunes/"].bytesize
+    assert_no_anomalies(zip_file)
   end
 
   test "can write the data descriptor and updates the last entry as well" do
@@ -262,6 +264,7 @@ class StreamerTest < TestCase
 
     assert_equal raw_file1.unpack("C*"), per_filename["first-file.bin"].unpack("C*")
     assert_equal raw_file2.unpack("C*"), per_filename["second-file.bin"].unpack("C*")
+    assert_no_anomalies(zip_buf)
   end
 
   test "sets the general-purpose flag for entries with UTF8 names" do
@@ -299,6 +302,7 @@ class StreamerTest < TestCase
       assert_equal 2_048, second_entry.gp_flags
       assert_equal((+"второй-файл.bin").force_encoding(Encoding::BINARY), second_entry.name)
     end
+    assert_no_anomalies(zip_buf)
   end
 
   test "writes the correct archive elements when using data descriptors" do
@@ -443,6 +447,7 @@ class StreamerTest < TestCase
       readback.force_encoding(Encoding::BINARY)
       assert_equal File.binread(__dir__ + "/war-and-peace.txt")[0..10], readback[0..10]
     end
+    assert_no_anomalies(tf)
   end
 
   test "can create a valid ZIP archive without any files" do
@@ -457,6 +462,7 @@ class StreamerTest < TestCase
     yielded = false
     Zip::File.foreach(tf.path) { yielded = true }
     refute yielded
+    assert_no_anomalies(tf)
   end
 
   test "prevents duplicates in the stored files" do
@@ -580,6 +586,7 @@ class StreamerTest < TestCase
     zip_file.flush
 
     assert_equal({"foo/" => :directory, "foo/index.html" => "Hello"}, read_entries_with_rubyzip(zip_file.path))
+    assert_no_anomalies(zip_file)
   end
 
   test "allows adding a file and then the empty directory it is in" do
@@ -595,6 +602,7 @@ class StreamerTest < TestCase
     zip_file.flush
 
     assert_equal({"foo/index.html" => "Hello", "foo/" => :directory}, read_entries_with_rubyzip(zip_file.path))
+    assert_no_anomalies(zip_file)
   end
 
   test "raises when a file would clobber another file (without automatic deduping)" do
@@ -677,6 +685,7 @@ class StreamerTest < TestCase
     assert_equal dos_time_23_30, from_local_header.dos_time
     assert_equal dos_time_23_30, from_central_directory.dos_time
     assert_equal from_local_header.dos_date, from_central_directory.dos_date
+    assert_no_anomalies(out)
   end
 
   test "supports automatic mode selection using a heuristic" do
@@ -730,6 +739,7 @@ class StreamerTest < TestCase
 
     assert_equal "a", file_contents["tiny.bin"]
     assert_equal 0, compression_methods["empty.bin"]
+    assert_no_anomalies(zip_file)
   end
 
   test "rolls back entries where writes have failed" do
@@ -775,6 +785,7 @@ class StreamerTest < TestCase
     assert_equal 2, per_filename.size
     assert_equal "this is attempt 2", per_filename["deflated.txt"]
     assert_equal "this is attempt 2", per_filename["stored.txt"]
+    assert_no_anomalies(zip_file)
   end
 
   test "does not count rolled back entries in the end of central directory record" do
@@ -794,6 +805,7 @@ class StreamerTest < TestCase
 
     entries = ZipKit::FileReader.read_zip_structure(io: StringIO.new(out))
     assert_equal ["first.txt", "second.txt"], entries.map(&:filename)
+    assert_no_anomalies(out)
   end
 
   test "correctly rolls back if an exception is raised from Writable#close when using write_file" do
@@ -833,7 +845,8 @@ class StreamerTest < TestCase
     # This can happen when using write_file with Heuristic, where an exception occurs
     # in the block before the Heuristic decides which compression method to use and
     # calls write_deflated_file/write_stored_file (which would set @offset_before_last_local_file_header).
-    zip = ZipKit::Streamer.new(StringIO.new)
+    out = StringIO.new
+    zip = ZipKit::Streamer.new(out)
 
     # Simulate a scenario where an exception occurs in the block passed to write_file
     # before the Heuristic calls write_deflated_file or write_stored_file (which would
@@ -851,6 +864,7 @@ class StreamerTest < TestCase
     assert_nothing_raised { zip.rollback! }
 
     assert_nothing_raised { zip.close }
+    assert_no_anomalies(out)
   end
 
   test "handles rollback when second entry fails before header is written, preserving first entry" do
@@ -894,5 +908,39 @@ class StreamerTest < TestCase
 
     assert_equal 1, per_filename.size
     assert_equal "successful content", per_filename["success.txt"]
+    assert_no_anomalies(zip_file)
+  end
+
+  test "does not produce anything our own FileReader finds suspicious" do
+    nested = StringIO.new
+    ZipKit::Streamer.open(nested) { |zip| zip.write_stored_file("inner.txt") { |sink| sink << "inner" } }
+
+    out = StringIO.new
+    ZipKit::Streamer.open(out, auto_rename_duplicate_filenames: true) do |zip|
+      zip.add_empty_directory(dirname: "dir", unix_permissions: 0o700)
+      zip.write_deflated_file("dir/script.sh", unix_permissions: 0o755) { |sink| sink << "#!/bin/sh" }
+      2.times { zip.write_file("same.txt") { |sink| sink << "same" } }
+      zip.write_file("back\\slash.txt") { |sink| sink << "slash" }
+      zip.write_deflated_file("\u0444\u0430\u0439\u043B.txt") { |sink| sink << "unicode" }
+      zip.write_stored_file("empty-stored.lock") {}
+      zip.write_deflated_file("empty-deflated.lock") {}
+      zip.write_deflated_file("zeroes.bin") { |sink| sink << ("\0" * 1024 * 1024) }
+      zip.write_stored_file("nested.zip") { |sink| sink << nested.string }
+    end
+
+    assert_equal 10, assert_no_anomalies(out).to_a.length
+  end
+
+  test "has an assertion which does notice suspicious archives" do
+    # Only gets recorded by default
+    unportable = StringIO.new
+    ZipKit::Streamer.open(unportable) { |zip| zip.write_stored_file("con.txt") { |sink| sink << "a" } }
+    assert_match(/unportable_filename/, assert_raises(Minitest::Assertion) { assert_no_anomalies(unportable) }.message)
+
+    # Only gets found when extracting
+    damaged = StringIO.new
+    ZipKit::Streamer.open(damaged) { |zip| zip.write_stored_file("a.txt") { |sink| sink << "contents" } }
+    damaged.string.sub!("contents", "c0ntents")
+    assert_match(/checksum_mismatch/, assert_raises(Minitest::Assertion) { assert_no_anomalies(damaged) }.message)
   end
 end
