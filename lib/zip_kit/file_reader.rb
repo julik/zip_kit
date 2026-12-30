@@ -31,7 +31,6 @@ require "stringio"
 #   and they are harmless if you extract them as if they were files. But if you want to recreate them, look at the entry
 #   first - see {ZipEntry#symlink?}, {ZipEntry#special_file?} and {ZipEntry#special_permissions?} - and use
 #   {SymlinkResolver} to make sure that a symlink does not lead outside of the archive.
-# * CRC32 checksums do not get verified.
 #
 # ## Usage
 #
@@ -58,7 +57,6 @@ require "stringio"
 # * Archives split over multiple disks/files
 # * Any ZIP encryption
 # * EFS language flag and InfoZIP filename extra field
-# * CRC32 checksums are _not_ verified
 #
 # ## Mode of operation
 #
@@ -208,22 +206,35 @@ class ZipKit::FileReader
     #   reader = entry.extractor_from(source_file)
     #   outfile << reader.extract(512 * 1024) until reader.eof?
     #
-    # The reader raises {InvalidStructure} if the data ends prematurely or inflates past the declared
-    # uncompressed size, and {SuspiciousArchive} if it inflates to less than that.
+    # The reader raises {InvalidStructure} if the data is damaged, ends prematurely or inflates past the declared
+    # uncompressed size, and {SuspiciousArchive} if it inflates to less than that or does not match the CRC32.
+    # The latter two can only be found out at the very end, once you already have most of the data - so do not
+    # use what you have extracted until the reader is at `eof?`
     #
     # @param anomalies[#<<, nil] receives an {Anomaly} if there is excess data after the end of the deflated data
     # @return [StoredReader,InflatingReader] the reader for the data
     def extractor_from(from_io, anomalies: nil)
+      raise UnsupportedFeature, "The entry is encrypted" if (gp_flags & 0x0001) == 0x0001
+
       from_io.seek(compressed_data_offset, IO::SEEK_SET)
       case storage_mode
       when 8
-        InflatingReader.new(from_io, self, verify_sizes: validation.check?(:sizes), report: AnomalyReport.new(anomalies))
+        InflatingReader.new(from_io, self, validation: validation, report: AnomalyReport.new(anomalies))
       when 0
-        StoredReader.new(from_io, compressed_size)
+        StoredReader.new(from_io, self, validation: validation)
       else
         raise UnsupportedFeature, "Unsupported storage mode for reading - %<storage_mode>d" %
           {storage_mode: storage_mode}
       end
+    end
+
+    # Gets called by the readers for the compressed data once they are done
+    #
+    # @api private
+    def verify_crc32!(actual_crc32)
+      return if actual_crc32 == crc32
+      raise SuspiciousArchive.new("The CRC32 of the extracted data is 0x%08X, but the archive says it should be 0x%08X. " \
+        "The data is either damaged, or has been tampered with." % [actual_crc32, crc32], check: :crc32, entry: self)
     end
 
     # Tells whether the entry is a symbolic link. The contents of such an entry is the path the link points to.
@@ -395,6 +406,7 @@ class ZipKit::FileReader
         {location: cdir_location}
     end
     checks.check_entry_count!(num_files, cdir_end - cdir_location)
+    checks.check_central_directory_size!([cdir_size, cdir_end - cdir_location].min)
     seek(io, cdir_location)
 
     # Some archives misreport the central directory size (`zipinfo` says "reported length of central

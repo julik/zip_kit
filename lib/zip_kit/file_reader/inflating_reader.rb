@@ -2,12 +2,14 @@
 
 # Rubocop: convention: Missing top-level class documentation comment.
 class ZipKit::FileReader::InflatingReader
-  def initialize(from_io, entry, verify_sizes:, report:)
+  def initialize(from_io, entry, validation:, report:)
     @io = from_io
     @entry = entry
     @compressed_data_size = entry.compressed_size
     @uncompressed_data_size = entry.uncompressed_size
-    @verify_sizes = verify_sizes
+    @verify_sizes = validation.check?(:sizes)
+    @verify_crc32 = validation.check?(:crc32)
+    @crc32 = 0
     @report = report
     @already_read = 0
     @already_inflated = 0
@@ -41,12 +43,15 @@ class ZipKit::FileReader::InflatingReader
       if @already_inflated > @uncompressed_data_size
         raise ZipKit::FileReader::InvalidStructure, "The entry inflates to more than its declared uncompressed size of #{@uncompressed_data_size} bytes"
       end
+      @crc32 = Zlib.crc32(chunk, @crc32) if @verify_crc32
       inflated << chunk
     end
     @zlib_inflater.inflate(compressed_chunk, &append)
     drain_inflater(&append) if @already_read == @compressed_data_size && !@zlib_inflater.finished?
     check_end_of_stream! if eof?
     inflated
+  rescue Zlib::Error => e
+    raise ZipKit::FileReader::InvalidStructure, "The deflated data of the entry is damaged (#{e.message})"
   end
 
   def eof?
@@ -74,6 +79,8 @@ class ZipKit::FileReader::InflatingReader
         "The size is likely spoofed to make the reader allocate memory or disk space for data which does not exist."
       raise ZipKit::FileReader::SuspiciousArchive.new(message, check: :sizes, entry: @entry)
     end
+
+    @entry.verify_crc32!(@crc32) if @verify_crc32
 
     # zlib counts the input with an unsigned long, which only has 32 bits on Windows
     deflate_stream_size = @zlib_inflater.total_in

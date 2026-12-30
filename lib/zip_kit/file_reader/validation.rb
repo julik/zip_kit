@@ -12,6 +12,7 @@
 #
 # * `overlaps` - entries may not share bytes with each other or with the central directory
 # * `sizes` - the declared sizes must be possible, and must match what the entry contains
+# * `crc32` - the extracted data must match the CRC32 in the archive
 # * `central_directory` - there must be just one central directory which leads to files in the archive, and it must
 #    have enough room for the declared number of entries. Archives stored inside of the archive do not count
 # * `paths` - filenames must be relative, without traversal, control characters or backslashes
@@ -29,12 +30,14 @@
 # * `compression_ratio_threshold` - the ratio only gets checked above this many uncompressed bytes, since
 #    small files which compress extremely well are both common and harmless
 # * `max_entries` - how many entries the archive may have
+# * `max_central_directory_size` - how many bytes the central directory may take. It gets read into memory in one go
 # * `max_total_uncompressed_size` - how many bytes all the entries may take when uncompressed. There is no
 #    limit by default, set it to the amount of storage you are prepared to spend
 class ZipKit::FileReader::Validation
   CHECKS = {
     overlaps: true,
     sizes: true,
+    crc32: true,
     central_directory: true,
     paths: true,
     filename_encoding: true,
@@ -45,6 +48,7 @@ class ZipKit::FileReader::Validation
     max_compression_ratio: 200,
     compression_ratio_threshold: 100 * 1024 * 1024,
     max_entries: 500_000,
+    max_central_directory_size: 128 * 1024 * 1024,
     max_total_uncompressed_size: nil
   }.freeze
 

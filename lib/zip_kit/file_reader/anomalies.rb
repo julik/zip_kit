@@ -21,6 +21,11 @@ class ZipKit::FileReader::AnomalyReport
     @counts = Hash.new(0)
   end
 
+  # @return [Boolean] whether anybody is interested in the anomalies
+  def wanted?
+    !@destination.nil?
+  end
+
   # @param kind[Symbol] what kind of anomaly it is
   # @param entry[ZipKit::FileReader::ZipEntry, nil] the entry it is about
   # @yieldreturn [String] the message, only gets called if the anomaly is going to be reported

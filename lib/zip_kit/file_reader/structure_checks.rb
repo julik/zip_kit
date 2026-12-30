@@ -38,6 +38,14 @@ class ZipKit::FileReader::StructureChecks
     end
   end
 
+  # Checks the size of the central directory before it gets read into memory
+  def check_central_directory_size!(cdir_size)
+    max_size = @validation.limit(:max_central_directory_size)
+    return unless max_size && cdir_size > max_size
+    flag! :max_central_directory_size, "The central directory takes up #{cdir_size} bytes, and the limit is #{max_size}. " \
+      "All of it has to be read into memory, so an excessively large one can exhaust the memory of the reader."
+  end
+
   # Checks the number of entries against the limit
   def check_max_entries!(num_entries)
     max_entries = @validation.limit(:max_entries)

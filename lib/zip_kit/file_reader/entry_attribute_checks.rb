@@ -7,7 +7,8 @@
 #
 # * the same directory listed more than once. Creating a directory is idempotent and there is no content
 #   to disagree about - and tools which merge archives (JARs, for instance) produce these a lot
-# * filenames which only differ in case or in Unicode normalization, which do collide on macOS and Windows
+# * filenames which only differ in case or in Unicode normalization, which do collide on macOS and Windows. We
+#   do report those as an anomaly
 # * filenames which are only special on Windows, such as `aux.c` or `12:30.log`
 class ZipKit::FileReader::EntryAttributeChecks
   MAX_QUOTED_BYTES = 128
@@ -22,8 +23,14 @@ class ZipKit::FileReader::EntryAttributeChecks
   # Only embeddings, overrides and isolates. The LRM, RLM and ALM marks do occur in honest
   # Hebrew and Arabic filenames, and can't reorder the ASCII letters of a file extension
   BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/
-  INVISIBLE_CHARACTERS = Regexp.union(UNICODE_CONTROL_CHARACTERS, BIDI_CONTROLS)
   NEEDS_NORMALIZATION = %r{\A/|//|(?:\A|/)\.\.?(?:/|\z)}
+
+  # Zero-width space, word joiner and byte order mark. The zero-width joiner and non-joiner are
+  # not in here, since emoji and quite a few languages need them
+  ZERO_WIDTH_CHARACTERS = /[\u200B\u2060\uFEFF]/
+
+  # What we escape in messages
+  INVISIBLE_CHARACTERS = Regexp.union(UNICODE_CONTROL_CHARACTERS, BIDI_CONTROLS, ZERO_WIDTH_CHARACTERS)
 
   UTF8_FLAG = 0x0800
 
@@ -49,6 +56,7 @@ class ZipKit::FileReader::EntryAttributeChecks
       compare_type_with_filename(entry)
     end
     check_duplicate_paths(entries) if @check_duplicate_paths
+    report_similar_filenames(entries) if @report.wanted?
     nil
   end
 
@@ -166,6 +174,26 @@ class ZipKit::FileReader::EntryAttributeChecks
     end
   end
 
+  def report_similar_filenames(entries)
+    seen = {}
+    entries.each do |entry|
+      name = entry.filename.dup.force_encoding(Encoding::UTF_8)
+      next unless name.valid_encoding?
+
+      if name.match?(ZERO_WIDTH_CHARACTERS)
+        @report.add(:invisible_characters, entry) { "The filename #{quote(entry)} contains characters which are not visible" }
+      end
+
+      name = name.unicode_normalize(:nfc) unless name.ascii_only?
+      similar = (seen[name.downcase(:fold)] ||= entry)
+      next if similar.filename.b == entry.filename.b
+      @report.add(:similar_filenames, entry) do
+        "The filenames #{quote(similar)} and #{quote(entry)} only differ in case or in how their characters are composed, " \
+          "so on macOS and Windows one of them will overwrite the other"
+      end
+    end
+  end
+
   # PathSet stores every ancestor of every path, which is quadratic for "a/a/a/a/..." - and a filename
   # has room for 32 thousand of those. Sorting does not need the ancestors: if the separator sorts before
   # any other byte, everything inside "dir" comes right after "dir", and comparing the neighbors is enough.
@@ -236,7 +264,8 @@ class ZipKit::FileReader::EntryAttributeChecks
   # `inspect` leaves the text direction controls as they are, and they would then garble our message
   def quote(entry)
     name = entry.filename.byteslice(0, MAX_QUOTED_BYTES)
-    name.force_encoding(utf8_flag?(entry) ? Encoding::UTF_8 : Encoding::BINARY)
+    name.force_encoding(Encoding::UTF_8)
+    name.force_encoding(Encoding::BINARY) unless name.valid_encoding? || utf8_flag?(entry)
     quoted = name.inspect.gsub(INVISIBLE_CHARACTERS) { |character| "\\u%04X" % character.ord }
     return quoted if entry.filename.bytesize <= MAX_QUOTED_BYTES
     "#{quoted}... (#{entry.filename.bytesize} bytes)"

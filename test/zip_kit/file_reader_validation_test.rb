@@ -207,6 +207,93 @@ class FileReaderValidationTest < TestCase
     end
   end
 
+  context "when verifying the CRC32" do
+    def zip_with_all_kinds_of_entries
+      StringIO.new("".b).tap do |out|
+        ZipKit::Streamer.open(out) do |zip|
+          zip.write_stored_file("stored-with-data-descriptor") { |sink| sink << "hello" }
+          zip.write_deflated_file("deflated-with-data-descriptor") { |sink| sink << ("hello" * 10_000) }
+          zip.add_stored_entry(filename: "stored", size: 5, crc32: Zlib.crc32("hello"))
+          zip << "hello"
+          zip.write_stored_file("stored-empty") { |sink| }
+          zip.write_deflated_file("deflated-empty") { |sink| }
+        end
+      end
+    end
+
+    test "accepts intact entries, whatever the size of the reads" do
+      io = zip_with_all_kinds_of_entries
+      ZipKit::FileReader.read_zip_structure(io: io).each do |entry|
+        [nil, 1, 3, 100_000].each do |n_bytes|
+          reader = entry.extractor_from(io)
+          contents = "".b
+          contents << reader.extract(n_bytes) until reader.eof?
+          assert_equal entry.crc32, Zlib.crc32(contents), entry.filename
+        end
+      end
+    end
+
+    test "raises at the end of the entry if it does not match" do
+      io = zip_with_all_kinds_of_entries
+      ZipKit::FileReader.read_zip_structure(io: io).first(3).each do |entry|
+        entry.crc32 ^= 1
+        reader = entry.extractor_from(io)
+        error = assert_raises(ZipKit::FileReader::SuspiciousArchive) { reader.extract(3) until reader.eof? }
+        assert_equal :crc32, error.check
+        assert_same entry, error.entry
+      end
+    end
+
+    test "can be turned off" do
+      io = zip_with_all_kinds_of_entries
+      entry = ZipKit::FileReader.read_zip_structure(io: io, validate: {crc32: false}).first
+      entry.crc32 ^= 1
+      assert_equal "hello", extract(entry, io)
+    end
+  end
+
+  test "raises InvalidStructure if the deflated data is damaged" do
+    io = StringIO.new("".b)
+    ZipKit::Streamer.open(io) { |zip| zip.write_deflated_file("a.txt") { |sink| sink << "hello" } }
+    entry = ZipKit::FileReader.read_zip_structure(io: io).first
+    io.string.setbyte(entry.compressed_data_offset, 0xFF)
+    error = assert_raises(ZipKit::FileReader::InvalidStructure) { extract(entry, io) }
+    assert_kind_of Zlib::Error, error.cause
+  end
+
+  test "refuses to extract encrypted entries" do
+    io = StringIO.new("".b)
+    ZipKit::Streamer.open(io) { |zip| zip.write_stored_file("a.txt") { |sink| sink << "hello" } }
+    entry = ZipKit::FileReader.read_zip_structure(io: io).first
+    entry.gp_flags |= 1
+    assert_raises(ZipKit::FileReader::UnsupportedFeature) { entry.extractor_from(io) }
+  end
+
+  test "only raises its own errors for damaged archives, and always finishes" do
+    random = Random.new(42)
+    archives = Dir.glob("#{EVIL_ZIPS}/**/*.zip").map { |path| File.binread(path) }.select { |zip| zip.bytesize < 5000 }
+    3000.times do |i|
+      zip = archives.sample(random: random).dup
+      random.rand(1..4).times do
+        at = random.rand(zip.bytesize - 4)
+        if random.rand(2).zero?
+          zip.setbyte(at, random.rand(256))
+        else
+          zip[at, 4] = [[0, 0xFFFF, 0xFFFFFFFF, zip.bytesize].sample(random: random)].pack("V")
+        end
+      end
+
+      begin
+        io = StringIO.new(zip)
+        Timeout.timeout(5) do
+          ZipKit::FileReader.read_zip_structure(io: io, validate: i.even?, anomalies: []).first(5).each { |entry| extract(entry, io) }
+        end
+      rescue ZipKit::FileReader::ReadError, ZipKit::FileReader::MissingEOCD, ZipKit::FileReader::UnsupportedFeature
+        next
+      end
+    end
+  end
+
   context "with adjusted limits" do
     def zip_of(sizes)
       StringIO.new.tap do |out|
@@ -225,6 +312,24 @@ class FileReaderValidationTest < TestCase
       zip = zip_of([1, 1, 1])
       assert_refused(:max_entries, io: zip, validate: {max_entries: 2})
       assert_equal 3, ZipKit::FileReader.read_zip_structure(io: zip, validate: {max_entries: 3}).length
+    end
+
+    test "applies the maximum size of the central directory before reading it" do
+      # The comment makes for a single central directory entry of about 64 KB
+      zip = zip_of([1]).string.b
+      cdir_at = zip.index("PK\x01\x02".b)
+      eocd_at = zip.rindex("PK\x05\x06".b)
+      zip[cdir_at + 32, 2] = [0xFFFF].pack("v")
+      zip[eocd_at + 12, 4] = [eocd_at - cdir_at + 0xFFFF].pack("V")
+      zip.insert(eocd_at, "c" * 0xFFFF)
+      size = eocd_at - cdir_at + 0xFFFF
+
+      # Reading the central directory takes one more read than refusing it
+      io = ReadMonitor.new(StringIO.new(zip))
+      assert_refused(:max_central_directory_size, io: io, validate: {max_central_directory_size: size - 1})
+      reads_when_refused = io.num_reads
+      assert_equal 1, ZipKit::FileReader.read_zip_structure(io: io, read_local_headers: false, validate: {max_central_directory_size: size}).length
+      assert_equal reads_when_refused + 1, io.num_reads - reads_when_refused
     end
 
     test "applies the maximum total uncompressed size" do

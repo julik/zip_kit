@@ -146,6 +146,18 @@ class FileReaderEntryAttributesTest < TestCase
       end
     end
 
+    test "permits but reports filenames which collide on some filesystems" do
+      assert_passes entry("Readme.txt"), entry("README.TXT"), entry("\u00E9.txt"), entry("e\u0301.txt"), entry("other.txt")
+      assert_equal [:similar_filenames] * 2, @anomalies.map(&:kind)
+      assert_equal ["README.TXT", "e\u0301.txt".b], @anomalies.map { |a| a.entry.filename }
+    end
+
+    test "permits but reports zero-width characters, unless they have a purpose" do
+      assert_passes entry("a\u200Bb.txt"), entry("\uFEFFc.txt"), entry("\u{1F469}\u200D\u{1F4BB}.png")
+      assert_equal [:invisible_characters] * 2, @anomalies.map(&:kind)
+      assert_includes @anomalies.first.message, "u200B"
+    end
+
     test "truncates the filename in the message" do
       error = assert_suspicious :paths, entry("/" + "a" * 65_534)
       assert_operator error.message.bytesize, :<, 1024
