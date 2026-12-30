@@ -157,4 +157,21 @@ class RactorTest < TestCase
       assert_equal ["deflated.txt", "stored.txt", "empty/"], straight_ahead
     end
   end
+
+  test "writes OCF containers in a Ractor" do
+    ractor = Ractor.new do
+      message = nil
+      ZipKit::Streamer.open(StringIO.new, ocf: true) do |zip|
+        zip.write_mimetype_file("application/epub+zip")
+        zip.write_stored_file("caf\u00E9.xhtml") { |sink| sink << "a" }
+        begin
+          zip.write_stored_file("CAFE\u0301.xhtml") { |sink| sink << "b" }
+        rescue ZipKit::Streamer::OCFViolation => e
+          message = e.message
+        end
+      end
+      message
+    end
+    assert_match(/only differs from/, ractor.value)
+  end
 end

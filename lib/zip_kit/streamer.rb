@@ -771,7 +771,7 @@ class ZipKit::Streamer
     segments = path.chomp("/").split("/")
     segments.each_index do |i|
       prefix = segments[0..i].join("/")
-      yield(prefix, prefix.unicode_normalize(:nfc).downcase(:fold))
+      yield(prefix, ZipKit::NFD.call(prefix).downcase(:fold))
     end
   end
 

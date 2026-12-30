@@ -1,5 +1,6 @@
 ## Unreleased
 
+* Make `Streamer.new(ocf: true)` work outside of the main Ractor. It raised a `Ractor::IsolationError` for every filename there, since `String#unicode_normalize` only works in the main Ractor.
 * Make `auto_rename_duplicate_filenames: true` ignore case and Unicode normalization. After `README.txt` a `readme.txt` now becomes `readme (1).txt`, as otherwise one would overwrite the other when unpacked on macOS or Windows. Without automatic renaming nothing changes.
 
 ## 6.5.1
