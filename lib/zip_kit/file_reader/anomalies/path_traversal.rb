@@ -5,7 +5,8 @@ class ZipKit::FileReader::Anomaly::PathTraversal < ZipKit::FileReader::Anomaly
   governed_by :path_traversal
 
   DRIVE_LETTER = /\A[A-Za-z]:/
-  HOME_DIRECTORY = %r{\A~[^/]*/}
+  # Without a slash it has to look like a username, since "~$report.docx" is a lock file of MS Office
+  HOME_DIRECTORY = %r{\A~(?:[^/]*/|(?:[a-z_][a-z0-9_-]*)?\z)}i
   # Windows drops trailing dots and spaces, so there ".. " and "..." can turn into ".."
   PARENT_COMPONENT = %r{(?:\A|[/\\])(\.[. ]+)(?=[/\\]|\z)}
   # An absolute path, or one with a ".." component
@@ -13,7 +14,18 @@ class ZipKit::FileReader::Anomaly::PathTraversal < ZipKit::FileReader::Anomaly
   # A dot, a slash and a backslash, including the ones which have been encoded more than once
   PERCENT_ENCODED_SEPARATORS = /%(?:25)*(2e|2f|5c)/i
 
-  private_constant :DRIVE_LETTER, :HOME_DIRECTORY, :PARENT_COMPONENT, :OUTSIDE_PATH, :PERCENT_ENCODED_SEPARATORS
+  # Everything that NFKC normalization turns into dots and slashes, and the slashes which only look like one. A list, because
+  # normalizing takes quadratic time if there are lots of combining characters in a row
+  LOOKALIKES = {
+    "\u2024" => ".", "\uFE52" => ".", "\uFF0E" => ".",
+    "\u2025" => "..", "\uFE30" => "..",
+    "\u2026" => "...", "\uFE19" => "...",
+    "\uFF0F" => "/", "\u2044" => "/", "\u2215" => "/", "\u29F8" => "/",
+    "\uFE68" => "\\", "\uFF3C" => "\\", "\u2216" => "\\", "\u29F5" => "\\"
+  }.freeze
+  LOOKALIKE = Regexp.union(LOOKALIKES.keys)
+
+  private_constant :LOOKALIKES, :LOOKALIKE, :DRIVE_LETTER, :HOME_DIRECTORY, :PARENT_COMPONENT, :OUTSIDE_PATH, :PERCENT_ENCODED_SEPARATORS
 
   class << self
     def problem_with(entry)
@@ -52,17 +64,17 @@ class ZipKit::FileReader::Anomaly::PathTraversal < ZipKit::FileReader::Anomaly
     end
 
     # Neither of these means anything to a filesystem, but there is no honest reason to have them in an archive - and
-    # filenames do get used in URLs, or normalized to compatibility characters
+    # filenames do get used in URLs, or converted to another encoding or form
     def problem_in_disguise(name)
       return if name.ascii_only? && !name.include?("%")
 
       revealed = name.gsub(PERCENT_ENCODED_SEPARATORS) { $1.hex.chr }
       revealed.force_encoding(Encoding::UTF_8)
-      revealed = revealed.unicode_normalize(:nfkc) if !revealed.ascii_only? && revealed.valid_encoding?
+      revealed = revealed.gsub(LOOKALIKE, LOOKALIKES) if !revealed.ascii_only? && revealed.valid_encoding?
       revealed = revealed.b
       return if revealed == name || !revealed.match?(OUTSIDE_PATH)
 
-      "The filename #{quote(name)} turns into #{quote(revealed)} once it gets URL-decoded or its Unicode characters get normalized, and " \
+      "The filename #{quote(name)} turns into #{quote(revealed)} once it gets URL-decoded, or its Unicode characters get replaced with the ASCII ones they resemble, and " \
         "that leads outside of the destination directory. A path traversal is disguised like this to get past the checks done on the filename."
     end
   end

@@ -16,8 +16,9 @@
 # * `central_directory` - there must be just one central directory which leads to files in the archive, and it must
 #    have enough room for the declared number of entries. Archives stored inside of the archive do not count
 # * `path_traversal` - no entry may end up outside of the directory the archive gets unpacked to: no absolute
-#    paths, no drive letters, no "..", not even encoded or in lookalike characters, and no writing through a symlink
-# * `paths` - filenames may not be empty or have control characters, backslashes, or empty and "." path components
+#    paths, no drive letters, no "~", no "..", not even encoded or in lookalike characters, and no writing through a symlink
+# * `paths` - filenames may not be empty or have control characters, backslashes, empty and "." path components,
+#    or more than 30 combining characters in a row
 # * `filename_encoding` - filenames must be ASCII or valid UTF-8, whether they are flagged as UTF-8 or not (archives
 #    made on macOS do not have the flag). Turn this off to accept archives which use legacy encodings, the
 #    `path_traversal` and `paths` checks still apply to those

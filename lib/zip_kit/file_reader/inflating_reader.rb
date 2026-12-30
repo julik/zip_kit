@@ -2,6 +2,12 @@
 
 # Rubocop: convention: Missing top-level class documentation comment.
 class ZipKit::FileReader::InflatingReader
+  # How much a single `extract` may return, unless the caller asks to read more than that
+  MAX_INFLATED_BYTES = 16 * 1024 * 1024
+  # The limit only gets checked in between these, and each can inflate to about 4 MB
+  COMPRESSED_SLICE_SIZE = 4 * 1024
+  private_constant :MAX_INFLATED_BYTES, :COMPRESSED_SLICE_SIZE
+
   def initialize(from_io, entry, detector)
     @io = from_io
     @entry = entry
@@ -12,28 +18,22 @@ class ZipKit::FileReader::InflatingReader
     @crc32 = 0
     @already_read = 0
     @already_inflated = 0
+    @pending = "".b # Compressed data which we have read but not inflated yet
+    @pending_at = 0
     @zlib_inflater = ::Zlib::Inflate.new(-Zlib::MAX_WBITS)
+    detect_anomalies if eof?
   end
 
   def extract(n_bytes = nil)
-    n_bytes ||= (@compressed_data_size - @already_read)
-
     return if eof?
 
-    available = @compressed_data_size - @already_read
-
     # Must raise, since a caller looping until `eof?` would never stop otherwise
-    raise_truncated if available.zero?
+    raise_truncated if unread.zero? && pending.zero?
 
-    n_bytes = available if n_bytes > available
+    return "" if n_bytes == 0
 
-    return "" if n_bytes.zero?
-
-    compressed_chunk = @io.read(n_bytes)
-
-    raise_truncated if compressed_chunk.nil?
-
-    @already_read += compressed_chunk.bytesize
+    max_inflated_bytes = [n_bytes, MAX_INFLATED_BYTES].max if n_bytes
+    read_compressed([n_bytes || unread, unread].min) if pending.zero? || n_bytes.nil?
 
     # Inflate in chunks, so that we can stop before inflating much past the declared size
     inflated = "".b
@@ -45,12 +45,13 @@ class ZipKit::FileReader::InflatingReader
       @crc32 = Zlib.crc32(chunk, @crc32) if @compute_crc32
       inflated << chunk
     end
-    @zlib_inflater.inflate(compressed_chunk, &append)
-    drain_inflater(&append) if @already_read == @compressed_data_size && !@zlib_inflater.finished?
-    if eof?
-      @detector.detect(@detector.class::DEFLATED_DATA, entry: @entry, actual_crc32: @crc32,
-        actual_uncompressed_size: @already_inflated, actual_compressed_size: @zlib_inflater.total_in)
+    until pending.zero? || @zlib_inflater.finished? || (max_inflated_bytes && inflated.bytesize >= max_inflated_bytes)
+      slice = @pending.byteslice(@pending_at, COMPRESSED_SLICE_SIZE)
+      @pending_at += slice.bytesize
+      @zlib_inflater.inflate(slice, &append)
     end
+    drain_inflater(&append) if unread.zero? && pending.zero? && !@zlib_inflater.finished?
+    detect_anomalies if eof?
     inflated
   rescue Zlib::Error => e
     raise ZipKit::FileReader::InvalidStructure, "The deflated data of the entry is damaged (#{e.message})"
@@ -62,6 +63,29 @@ class ZipKit::FileReader::InflatingReader
   end
 
   private
+
+  def unread
+    @compressed_data_size - @already_read
+  end
+
+  def pending
+    @pending.bytesize - @pending_at
+  end
+
+  def read_compressed(n_bytes)
+    return if n_bytes.zero?
+    compressed_chunk = @io.read(n_bytes)
+    raise_truncated if compressed_chunk.nil?
+
+    @already_read += compressed_chunk.bytesize
+    @pending = @pending.byteslice(@pending_at, pending) << compressed_chunk
+    @pending_at = 0
+  end
+
+  def detect_anomalies
+    @detector.detect(@detector.class::DEFLATED_DATA, entry: @entry, actual_crc32: @crc32,
+      actual_uncompressed_size: @already_inflated, actual_compressed_size: @zlib_inflater.total_in)
+  end
 
   # When given a block, `inflate` can return once it is out of input while zlib still has output pending - up to
   # the entire contents of a small entry. More input would push it out, but at the end of the data there is none

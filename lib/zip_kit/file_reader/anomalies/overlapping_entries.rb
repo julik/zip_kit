@@ -14,16 +14,23 @@ class ZipKit::FileReader::Anomaly::OverlappingEntries < ZipKit::FileReader::Anom
   #
   # @param central_directory_location[Integer, nil] the offset of the central directory, if it is known
   def self.detect(entries:, central_directory_location: nil, **)
-    preceding = nil
+    furthest = nil # An entry can overlap with several of the ones which follow it
     entries.sort_by(&:local_file_header_offset).each do |entry|
       message = overlap_with_central_directory(entry, central_directory_location) if central_directory_location
-      message ||= overlap_with_entry(entry, preceding) if preceding
+      message ||= overlap_with_entry(entry, furthest) if furthest
       yield new(message, entry: entry) if message
-      preceding = entry
+      furthest = entry if furthest.nil? || end_of(entry) > end_of(furthest)
     end
   end
 
   class << self
+    # @param entry[ZipKit::FileReader::ZipEntry]
+    # @return [Integer] the offset right after the data of the entry, as far as we can tell
+    def end_of(entry)
+      data_offset = entry.known_offset? ? entry.compressed_data_offset : entry.local_file_header_offset + MIN_LOCAL_HEADER_SIZE
+      data_offset + entry.compressed_size
+    end
+
     private
 
     def overlap_with_central_directory(entry, central_directory_location)
@@ -50,11 +57,6 @@ class ZipKit::FileReader::Anomaly::OverlappingEntries < ZipKit::FileReader::Anom
           "This is likely a ZIP bomb with overlapping entries, where the same compressed data gets unpacked many times over " \
           "(see https://www.bamsoftware.com/hacks/zipbomb/)."
       end
-    end
-
-    def end_of(entry)
-      data_offset = entry.known_offset? ? entry.compressed_data_offset : entry.local_file_header_offset + MIN_LOCAL_HEADER_SIZE
-      data_offset + entry.compressed_size
     end
   end
 end

@@ -53,6 +53,13 @@ class FileReaderAnomaliesTest < TestCase
     end
   end
 
+  context "TooManyEOCDRecords" do
+    test "permits as many as we examine" do
+      assert_detects Anomaly::TooManyEOCDRecords, /has 3 end of central/, eocd_offsets: [1, 2, 3], max_eocd_candidates: 2
+      refute_detects Anomaly::TooManyEOCDRecords, eocd_offsets: [1, 2], max_eocd_candidates: 2
+    end
+  end
+
   context "Zip64EOCDMismatch" do
     test "yields one anomaly per field, and ignores the overflow values" do
       anomalies = Anomaly::Zip64EOCDMismatch.detect_all(standard_eocd_values: [1, 2, 3], zip64_eocd_values: [1, 20, 30])
@@ -136,6 +143,11 @@ class FileReaderAnomaliesTest < TestCase
     test "detects repeats, and entries inside of the central directory" do
       assert_detects Anomaly::OverlappingEntries, /both use the local header at offset 0/, entries: [at(0, 10), at(0, 10)]
       assert_detects Anomaly::OverlappingEntries, /inside of its own central directory/, entries: [at(60, 0)], central_directory_location: 60
+    end
+
+    test "yields every entry inside of a large one" do
+      entries = [at(0, 1000), at(100, 5), at(300, 5), at(2000, 5)]
+      assert_equal entries.values_at(1, 2), Anomaly::OverlappingEntries.detect_all(entries: entries).map(&:entry)
     end
 
     test "assumes the smallest possible local header if it has not been read" do
@@ -228,6 +240,10 @@ class FileReaderAnomaliesTest < TestCase
       "C:\\evil.dll" => /drive letter/,
       "~/.ssh/authorized_keys" => /home directory/,
       "~root/.ssh/authorized_keys" => /home directory/,
+      "~" => /home directory/,
+      "~root" => /home directory/,
+      "..\u2215f" => /turns into/,
+      "\u2044etc" => /turns into/,
       "../f" => /path traversal/,
       ".." => /path traversal/,
       "a/../f" => /path traversal/,
@@ -261,8 +277,18 @@ class FileReaderAnomaliesTest < TestCase
     test "permits filenames which merely contain dots, percent signs and compatibility characters" do
       [
         "a..b", "..a/f", "a/b..", "...a", "100%.txt", "a%20b", "a%2eb", "a%2fb", "%2e", "%2e%2ea", "\u2026and more.txt",
-        "\uFF21\uFF0F\uFF22.txt", "\uFF0Egit", "caf\u00E9%", ".git/config", "~$report.docx", "~backup", "dir/~/f", "12:30.log"
+        "\uFF21\uFF0F\uFF22.txt", "\uFF0Egit", "caf\u00E9%", ".git/config", "~$report.docx", "~backup.txt", "dir/~/f", "dir/~root", "a\u2215b", "12:30.log"
       ].each { |filename| refute_detects_in Anomaly::PathTraversal, entry(filename) }
+    end
+
+    test "knows every character which normalizes to nothing but dots and slashes" do
+      lookalikes = Anomaly::PathTraversal.const_get(:LOOKALIKES)
+      (0x80..0xFFFF).each do |codepoint|
+        next if (0xD800..0xDFFF).cover?(codepoint)
+        character = [codepoint].pack("U")
+        normalized = character.unicode_normalize(:nfkc)
+        assert_equal normalized, lookalikes[character], character.dump if normalized.match?(%r{\A[./\\]+\z})
+      end
     end
 
     test "truncates what it quotes" do
@@ -325,6 +351,11 @@ class FileReaderAnomaliesTest < TestCase
       end
     end
 
+    test "detects long runs of combining characters" do
+      assert_detects_in Anomaly::UnsafeFilename, entry("a" + "\u0301" * 31), message: /more than 30 combining characters/
+      refute_detects_in Anomaly::UnsafeFilename, entry("a" + "\u0301" * 30)
+    end
+
     test "permits unusual but harmless filenames" do
       [
         "a", "dir/", "dir/sub/file.txt", ".hidden", ".git/config", "..data/f", "a..b", "file.", "a b/c d", " leading", "aux.c", "Foo::Bar.3pm",
@@ -373,6 +404,11 @@ class FileReaderAnomaliesTest < TestCase
       assert_detects_in Anomaly::ConflictingPaths, entry("a"), entry("a/"), message: /one is a file/
     end
 
+    test "yields every entry which conflicts" do
+      entries = ["a", "a/b", "a/b", "a/c/", "b"].map { |filename| entry(filename) }
+      assert_equal entries.values_at(1, 2, 2, 3), Anomaly::ConflictingPaths.detect_all(entries: entries).map(&:entry)
+    end
+
     test "sees through different spellings" do
       ["/a/b", "a//b", "./a/b", "a/x/../b", "a\\b", "../a/b"].each do |filename|
         assert_detects_in Anomaly::ConflictingPaths, entry("a/b"), entry(filename)
@@ -408,6 +444,33 @@ class FileReaderAnomaliesTest < TestCase
     end
   end
 
+  context "DirectoryWithContents" do
+    test "needs both a directory and contents" do
+      assert_detects_in Anomaly::DirectoryWithContents, entry("d/", uncompressed_size: 5), message: /has 5 bytes of data/
+      refute_detects_in Anomaly::DirectoryWithContents, entry("d/", uncompressed_size: 0), entry("f", uncompressed_size: 5), entry("d/")
+      # An empty deflate stream still takes 2 bytes
+      refute_detects_in Anomaly::DirectoryWithContents, entry("d/", storage_mode: 8, compressed_size: 2, uncompressed_size: 0)
+    end
+  end
+
+  context "UnportableFilename" do
+    {
+      "NUL" => /device NUL/, "dir/con.txt" => /device CON/, "aux/f" => /device AUX/, "lpt1 .txt" => /device LPT1/, "COM1:" => /device COM1/,
+      "a.txt:evil.exe" => /alternate data stream/, "link::$INDEX_ALLOCATION/f" => /alternate data stream/,
+      "link./f" => /ends with a dot or a space/, "a.exe " => /ends with a dot or a space/, "a/ /f" => /ends with a dot or a space/
+    }.each do |filename, message|
+      test "detects #{filename.inspect}" do
+        assert_detects_in Anomaly::UnportableFilename, entry(filename), message: message
+      end
+    end
+
+    test "permits names which only resemble those" do
+      ["console.log", "null", "com10", "dir.d/f", ".con", "a b/c", "auxiliary/f", "\u00E9.txt", "d/", "a/../f", "./f"].each do |filename|
+        refute_detects_in Anomaly::UnportableFilename, entry(filename)
+      end
+    end
+  end
+
   context "InvisibleCharacters" do
     test "detects zero-width characters, unless they have a purpose" do
       assert_detects_in Anomaly::InvisibleCharacters, entry("a\u200Bb.txt"), message: /a\\u200Bb/
@@ -430,6 +493,19 @@ class FileReaderAnomaliesTest < TestCase
       ZipKit::FileReader.const_get(:AnomalyDetector)::ENTRIES.each do |anomaly_class|
         anomaly_class.detect_all(entries: entries.first(n), **ZipKit::FileReader::Validation::LIMITS)
       end
+    end
+  end
+
+  test "none of them takes long for filenames made to be slow" do
+    ["\u0301\u0316", "\uFF9E", "%25", "../", ". ", "~", "\u2025", ":", "a "].each do |repeated|
+      e = entry("a" + repeated * (65_000 / repeated.bytesize), compressed_size: 0, uncompressed_size: 0, local_file_header_offset: 0)
+      link = entry("a", mode: SYMLINK, compressed_size: 0, uncompressed_size: 0, local_file_header_offset: 100)
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      ZipKit::FileReader.const_get(:AnomalyDetector)::ENTRIES.each do |anomaly_class|
+        anomaly_class.detect_all(entries: [e, link], **ZipKit::FileReader::Validation::LIMITS)
+      end
+      # Normalizing the first one takes about half a minute
+      assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 2, repeated.dump
     end
   end
 

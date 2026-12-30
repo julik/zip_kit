@@ -56,7 +56,8 @@ require "stringio"
 #
 # * Archives split over multiple disks/files
 # * Any ZIP encryption
-# * EFS language flag and InfoZIP filename extra field
+# * Conversion of filenames. You get the bytes which are in the archive, in binary encoding. By default those are
+#   guaranteed to be valid UTF-8, and the InfoZIP filename extra field only gets compared with them
 #
 # ## Mode of operation
 #
@@ -213,7 +214,11 @@ class ZipKit::FileReader
     # The reader raises {InvalidStructure} if the data is damaged, ends prematurely or inflates past the declared
     # uncompressed size, and {SuspiciousArchive} if it inflates to less than that or does not match the CRC32.
     # The latter two can only be found out at the very end, once you already have most of the data - so do not
-    # use what you have extracted until the reader is at `eof?`
+    # use what you have extracted until the reader is at `eof?`. For an empty entry a CRC32 mismatch raises right away.
+    #
+    # The argument of `extract` is how many bytes of _compressed_ data to read, and those can inflate to a thousand times as much.
+    # So a single call returns about 16 MB at most (or about as many bytes as you have asked to read, if that is more), and the next
+    # one picks up from there. Without an argument `extract` returns everything that is left, however much that is.
     #
     # @param anomalies[#<<, nil] receives the {Anomaly} objects for what is odd about the data, but does not raise
     # @return [StoredReader,InflatingReader] the reader for the data
@@ -365,8 +370,8 @@ class ZipKit::FileReader
   #   request for _each entry in the ZIP file_ to determine where the actual file data starts.
   #   This, for a ZIP archive of 1000 files, will incur 1000 extra HTTP requests - which you might
   #   not want to perform upfront, or - at least - not want to perform _at once_. When the option is
-  #   set to `false`, you will be getting instances of `LazyEntry` instead of `Entry`. Those objects
-  #   will raise an exception when you attempt to access their compressed data offset in the ZIP
+  #   set to `false`, the entries
+  #   will raise {LocalHeaderPending} when you attempt to access their compressed data offset in the ZIP
   #   (since the reads have not been performed yet). As a rule, this option can be left in it's
   #   default setting (`true`) unless you want to _only_ read the central directory, or you need
   #   to limit the number of HTTP requests.
@@ -633,7 +638,7 @@ class ZipKit::FileReader
   def read_local_headers(entries, io, detector, cdir_location)
     # In the order they are in the archive, so that we can stop at the first overlap instead of reading
     # up to 128 KB of filename and extra field for every one of the overlapping entries
-    preceding = nil
+    furthest = nil
     entries.sort_by(&:local_file_header_offset).each do |entry|
       log do
         "Reading the local header for entry %<filename>s at offset %<offset>d" %
@@ -646,9 +651,9 @@ class ZipKit::FileReader
       detector.detect(AnomalyDetector::LOCAL_HEADER,
         entry: entry,
         local_header: local_header,
-        entries: [preceding, entry].compact,
+        entries: [furthest, entry].compact,
         central_directory_location: cdir_location)
-      preceding = entry
+      furthest = [furthest, entry].compact.max_by { |e| Anomaly::OverlappingEntries.end_of(e) }
     end
   end
 
@@ -826,7 +831,7 @@ class ZipKit::FileReader
 
     # There can be thousands of these in a crafted archive, and checking them takes reads
     usable = eocd_offsets.first(MAX_EOCD_CANDIDATES).select { |offset| eocd_leads_to_central_directory?(io, offset) }
-    detector.detect(AnomalyDetector::END_OF_ARCHIVE, eocd_offsets: eocd_offsets, usable_eocd_offsets: usable)
+    detector.detect(AnomalyDetector::END_OF_ARCHIVE, eocd_offsets: eocd_offsets, usable_eocd_offsets: usable, max_eocd_candidates: MAX_EOCD_CANDIDATES)
     usable.first || eocd_offsets.first
   end
 

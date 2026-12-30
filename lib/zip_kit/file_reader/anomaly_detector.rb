@@ -9,6 +9,7 @@ class ZipKit::FileReader::AnomalyDetector
   # the first one we find is the one which raises - so the ones with the best explanation go first.
   END_OF_ARCHIVE = [
     Anomaly::CompetingCentralDirectories,
+    Anomaly::TooManyEOCDRecords,
     Anomaly::MultipleEOCDRecords
   ].freeze
 
@@ -37,8 +38,10 @@ class ZipKit::FileReader::AnomalyDetector
     Anomaly::WriteThroughSymlink,
     Anomaly::ConflictingPaths,
     Anomaly::EntryTypeMismatch,
+    Anomaly::DirectoryWithContents,
     Anomaly::UnicodePathMismatch,
     Anomaly::InvisibleCharacters,
+    Anomaly::UnportableFilename,
     Anomaly::SimilarFilenames
   ].freeze
 

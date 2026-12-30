@@ -55,6 +55,9 @@ class ZipKit::FileReader::Anomaly::UnsafeFilename < ZipKit::FileReader::Anomaly
         "The filename #{quote(name)} contains the text direction control U+#{"%04X" % character.ord}. " \
           "It changes the order in which the characters are displayed, so an executable can be made to look like a document: " \
           "\"invoice\\u202Efdp.exe\" is displayed as \"invoiceexe.pdf\"."
+      elsif name.match?(ZipKit::FileReader::Anomaly::Paths::TOO_MANY_COMBINING_CHARACTERS)
+        "The filename #{quote(name)} has more than 30 combining characters in a row, and no language needs that many. " \
+          "Normalizing such text takes time proportional to the square of its length, so a single filename can keep a program busy for minutes."
       end
     end
   end

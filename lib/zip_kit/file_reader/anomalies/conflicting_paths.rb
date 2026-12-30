@@ -13,12 +13,19 @@ class ZipKit::FileReader::Anomaly::ConflictingPaths < ZipKit::FileReader::Anomal
   class << self
     def detect(entries:, **)
       paths = entries.map { |entry| Paths.sortable(entry.filename) }
-      (0...entries.length).sort_by { |i| paths[i] }.each_cons(2) do |i, j|
-        first, second = entries.values_at(*[i, j].minmax)
-        if paths[i] == paths[j]
+      same_path_i = file_i = nil
+      (0...entries.length).sort_by { |i| [paths[i], i] }.each do |i|
+        if same_path_i && paths[i] == paths[same_path_i]
+          first, second = entries.values_at(same_path_i, i)
           yield new(describe_same_path(first, second), entry: second) unless named_as_directory?(first) && named_as_directory?(second)
-        elsif Paths.inside?(paths[j], paths[i]) && !named_as_directory?(entries[i])
-          yield new(describe_file_as_directory(entries[i], entries[j]), entry: second)
+        else
+          same_path_i = i
+        end
+
+        if file_i && Paths.inside?(paths[i], paths[file_i])
+          yield new(describe_file_as_directory(entries[file_i], entries[i]), entry: entries[[file_i, i].max])
+        elsif !named_as_directory?(entries[i])
+          file_i = i
         end
       end
     end

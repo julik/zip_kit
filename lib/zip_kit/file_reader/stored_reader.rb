@@ -10,6 +10,7 @@ class ZipKit::FileReader::StoredReader
     @compute_crc32 = detector.wants?(ZipKit::FileReader::Anomaly::ChecksumMismatch)
     @crc32 = 0
     @already_read = 0
+    detect_anomalies if eof?
   end
 
   def extract(n_bytes = nil)
@@ -35,12 +36,18 @@ class ZipKit::FileReader::StoredReader
     @already_read += compressed_chunk.bytesize
     if @compute_crc32
       @crc32 = Zlib.crc32(compressed_chunk, @crc32)
-      @detector.detect(@detector.class::STORED_DATA, entry: @entry, actual_crc32: @crc32) if eof?
+      detect_anomalies if eof?
     end
     compressed_chunk
   end
 
   def eof?
     @already_read >= @compressed_data_size
+  end
+
+  private
+
+  def detect_anomalies
+    @detector.detect(@detector.class::STORED_DATA, entry: @entry, actual_crc32: @crc32)
   end
 end

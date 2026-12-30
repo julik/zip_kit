@@ -3,6 +3,8 @@
 # Converts filenames so that they can be compared as paths
 module ZipKit::FileReader::Anomaly::Paths
   NEEDS_NORMALIZATION = %r{\A/|//|(?:\A|/)\.\.?(?:/|\z)}
+  # The limit comes from the Stream-Safe Text Format, see https://unicode.org/reports/tr15/#Stream_Safe_Text_Format
+  TOO_MANY_COMBINING_CHARACTERS = /\p{M}{31}/
   private_constant :NEEDS_NORMALIZATION
 
   module_function
@@ -30,7 +32,8 @@ module ZipKit::FileReader::Anomaly::Paths
   def fold(filename)
     name = filename.dup.force_encoding(Encoding::UTF_8)
     return name.b unless name.valid_encoding?
-    name = name.unicode_normalize(:nfc) unless name.ascii_only?
+    # Takes quadratic time for combining characters in a row. UnsafeFilename does not permit those, but it can be turned off
+    name = name.unicode_normalize(:nfc) unless name.ascii_only? || name.match?(TOO_MANY_COMBINING_CHARACTERS)
     name.downcase(:fold)
   end
 

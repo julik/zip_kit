@@ -258,6 +258,17 @@ module EvilZips
       eocd(entries: 1, size: cdir_entry(harmless).bytesize, offset: out.bytesize, comment: evil_eocd)
   end
 
+  # Same, but with more records in between than a reader would care to examine
+  def differential_eocd_decoys
+    harmless, evil = stored("harmless.txt", "hello"), stored("evil.exe", "boo")
+    out = place([harmless, evil])
+    evil_at = out.bytesize + cdir_entry(harmless).bytesize
+    comment = eocd(entries: 1, size: cdir_entry(evil).bytesize, offset: evil_at)
+    20.times { comment = eocd(entries: 1, size: 46, offset: 0, comment: comment) }
+    out + cdir_entry(harmless) + cdir_entry(evil) +
+      eocd(entries: 1, size: cdir_entry(harmless).bytesize, offset: out.bytesize, comment: comment)
+  end
+
   # Going by the offset and by the size gives different central directories
   def differential_two_central_directories
     harmless, evil = stored("harmless.txt", "hello"), stored("evilware.exe", "boo")

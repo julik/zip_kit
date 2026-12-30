@@ -25,6 +25,7 @@ class FileReaderValidationTest < TestCase
     "count_exceeds_limit" => [:max_entries, /1099511627776 entries/],
     "count_exceeds_central_directory" => [:central_directory, /declares 60000 entries.+cannot hold that many/],
     "differential_two_eocd_records" => [:central_directory, /every one of them leads to a central directory/],
+    "differential_eocd_decoys" => [:central_directory, /has 22 end of central directory records.+decoys/],
     "differential_two_central_directories" => [:central_directory, /two central directories/]
   }
 
@@ -244,6 +245,15 @@ class FileReaderValidationTest < TestCase
       end
     end
 
+    test "raises right away for empty entries, since there is nothing to extract" do
+      io = zip_with_all_kinds_of_entries
+      ZipKit::FileReader.read_zip_structure(io: io).last(2).each do |entry|
+        entry.compressed_size = 0 # "deflated-empty" has a deflate stream which is empty
+        entry.crc32 = 1
+        assert_raises(ZipKit::FileReader::SuspiciousArchive) { entry.extractor_from(io) }
+      end
+    end
+
     test "can be turned off" do
       io = zip_with_all_kinds_of_entries
       entry = ZipKit::FileReader.read_zip_structure(io: io, validate: {crc32: false}).first
@@ -259,6 +269,46 @@ class FileReaderValidationTest < TestCase
     io.string.setbyte(entry.compressed_data_offset, 0xFF)
     error = assert_raises(ZipKit::FileReader::InvalidStructure) { extract(entry, io) }
     assert_kind_of Zlib::Error, error.cause
+  end
+
+  context "with data which inflates to a lot more than its size" do
+    MEGABYTE = 1024 * 1024
+
+    def with_dense_entry
+      # Followed by something which does not compress, so that the ratio of the entire entry is not suspicious
+      noise = Random.new(1).bytes(300 * 1024)
+      io = StringIO.new("".b)
+      ZipKit::Streamer.open(io) do |zip|
+        zip.write_deflated_file("dense") do |sink|
+          50.times { sink << "\0" * MEGABYTE }
+          sink << noise
+        end
+      end
+      yield ZipKit::FileReader.read_zip_structure(io: io).first, io, "\0" * 50 * MEGABYTE + noise
+    end
+
+    test "limits how much a single extract returns, without losing anything" do
+      with_dense_entry do |entry, io, contents|
+        [1000, 64 * 1024, MEGABYTE].each do |n_bytes|
+          reader = entry.extractor_from(io)
+          chunks = []
+          chunks << reader.extract(n_bytes) until reader.eof?
+          assert_operator chunks.map(&:bytesize).max, :<=, 21 * MEGABYTE
+          assert contents == chunks.join, "should have extracted the same contents"
+        end
+      end
+    end
+
+    test "permits more if asked to read more, and returns everything without an argument" do
+      with_dense_entry do |entry, io, contents|
+        assert_operator entry.extractor_from(io).extract(30 * MEGABYTE).bytesize, :>=, 30 * MEGABYTE
+        assert contents == entry.extractor_from(io).extract
+
+        reader = entry.extractor_from(io)
+        assert contents == reader.extract(MEGABYTE) + reader.extract
+        assert_predicate reader, :eof?
+      end
+    end
   end
 
   test "refuses to extract encrypted entries" do
