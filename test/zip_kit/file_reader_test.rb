@@ -319,6 +319,111 @@ class FileReaderTest < TestCase
     end
   end
 
+  context "when looking for the EOCD record in a huge file" do
+    # Zeros, with some bytes laid over them. Counts what gets requested
+    class HugeIO
+      attr_reader :size, :n_seeks, :n_reads, :bytes_read
+
+      def initialize(size, overlays = {})
+        @size, @overlays, @pos = size, overlays, 0
+        @n_seeks = @n_reads = @bytes_read = 0
+      end
+
+      def tell
+        @pos
+      end
+
+      def seek(to, _whence = IO::SEEK_SET)
+        @n_seeks += 1
+        @pos = to
+        0
+      end
+
+      def read(n_bytes)
+        n_bytes = [n_bytes, @size - @pos].min
+        return if n_bytes <= 0
+        @n_reads += 1
+        @bytes_read += n_bytes
+        raise "Asked for #{n_bytes} bytes at once" if n_bytes > 1024 * 1024
+
+        out = "\0".b * n_bytes
+        @overlays.each do |at, bytes|
+          from = [at, @pos].max
+          to = [at + bytes.bytesize, @pos + n_bytes].min
+          out[from - @pos, to - from] = bytes.byteslice(from - at, to - from) if to > from
+        end
+        @pos += n_bytes
+        out
+      end
+    end
+
+    HUGE = 2**40
+
+    def eocd_record(num_files: 1, cdir_size: 0, cdir_offset: 0, comment_size: 7)
+      [0x06054b50, 0, 0, num_files, num_files, cdir_size, cdir_offset, comment_size].pack("VvvvvVVv")
+    end
+
+    def zip64_eocd(comment_size:)
+      locator = [0x07064b50, 0, 4096, 1].pack("VVQ<V")
+      locator + eocd_record(num_files: 0xFFFF, cdir_size: 0xFFFFFFFF, cdir_offset: 0xFFFFFFFF, comment_size: comment_size)
+    end
+
+    def zip64_record_claiming_the_entire_file
+      [0x06064b50, HUGE - 8192].pack("VQ<")
+    end
+
+    # 1 read of the last 64 KB, and up to 16 records to check. Each takes 4 seeks and 8 reads at most, and
+    # the largest of the reads is for a central directory entry (up to 196651 bytes)
+    def assert_gives_up_quickly(io, error_class = ZipKit::FileReader::MissingEOCD)
+      assert_raises(error_class) { ZipKit::FileReader.read_zip_structure(io: io) }
+      assert_operator io.n_seeks, :<=, 1 + (16 * 4)
+      assert_operator io.n_reads, :<=, 1 + (16 * 8)
+      assert_operator io.bytes_read, :<=, 65_557 + (16 * (196_651 + 76))
+    end
+
+    test "only reads the end of the file once if there is no signature" do
+      [{}, {0 => eocd_record}, {HUGE - 65_558 => eocd_record}].each do |overlays|
+        io = HugeIO.new(HUGE, overlays)
+        assert_gives_up_quickly io
+        assert_equal [1, 1, 65_557], [io.n_seeks, io.n_reads, io.bytes_read]
+      end
+    end
+
+    test "gives up quickly if the end of the file is nothing but signatures" do
+      assert_gives_up_quickly HugeIO.new(HUGE, HUGE - 65_556 => [0x06054b50].pack("V") * 16_389)
+    end
+
+    test "gives up quickly if thousands of records lead to a central directory entry of the maximum size" do
+      entry = [0x02014b50, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0xFFFF, 0xFFFF, 0xFFFF, 0, 0, 0, 1000].pack("VvvvvvvVVVvvvvvVV")
+      assert_gives_up_quickly HugeIO.new(HUGE, 2**31 => entry, HUGE - 60_000 => eocd_record(cdir_offset: 2**31) * 2000)
+    end
+
+    test "gives up quickly if Zip64 records claim to take up the entire file" do
+      assert_gives_up_quickly HugeIO.new(HUGE, 4096 => zip64_record_claiming_the_entire_file, HUGE - 5000 => zip64_eocd(comment_size: 7) * 40)
+    end
+
+    test "does not read an entire Zip64 record if the comment size matches either" do
+      io = HugeIO.new(HUGE, 4096 => zip64_record_claiming_the_entire_file, HUGE - 42 => zip64_eocd(comment_size: 0))
+      begin
+        ZipKit::FileReader.read_zip_structure(io: io)
+      rescue ZipKit::FileReader::ReadError
+        # What it raises depends on the rest of the record
+      end
+      assert_operator io.bytes_read, :<, 1024 * 1024
+    end
+
+    test "gives up quickly for random garbage made of ZIP signatures" do
+      random = Random.new(42)
+      signatures = [0x06054b50, 0x07064b50, 0x06064b50, 0x02014b50, 0x04034b50].map { |s| [s].pack("V") }
+      200.times do
+        tail = "".b
+        tail << signatures.sample(random: random) << random.bytes(random.rand(24)) while tail.bytesize < 65_000
+        io = HugeIO.new(HUGE, HUGE - tail.bytesize => tail)
+        assert_gives_up_quickly io, ZipKit::FileReader::Error # The comment size can match by chance
+      end
+    end
+  end
+
   context "with a deflated entry which inflates to more than its declared size" do
     test "raises instead of returning more than the declared uncompressed size" do
       bomb = "\0" * (10 * 1024 * 1024)

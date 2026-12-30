@@ -1289,6 +1289,7 @@ module ZipKit
     LOCAL_HEADER_READ_SIZE: untyped
     SIZE_OF_EXTRA_FIELD_RECORD_HEADER: untyped
     SIZE_OF_USABLE_EOCD_RECORD: untyped
+    SIZE_OF_USABLE_ZIP64_EOCD_RECORD: untyped
 
     # sord duck - #tell looks like a duck type, replacing with untyped
     # sord duck - #seek looks like a duck type, replacing with untyped

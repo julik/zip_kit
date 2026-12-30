@@ -984,7 +984,11 @@ class ZipKit::FileReader
     if zip64_eocdr_size > zip64_eocd_locator_offset - io.tell
       raise InvalidStructure, "The Zip64 EOCD record size #{zip64_eocdr_size} does not fit in front of the Zip64 EOCD locator"
     end
-    zip64_eocdr = read_n(io, zip64_eocdr_size) # Reading in bulk is cheaper
+    if zip64_eocdr_size < SIZE_OF_USABLE_ZIP64_EOCD_RECORD
+      raise InvalidStructure, "The Zip64 EOCD record size #{zip64_eocdr_size} is too small"
+    end
+    # The record can claim to take up the entire archive, so only read the fields we need
+    zip64_eocdr = read_n(io, SIZE_OF_USABLE_ZIP64_EOCD_RECORD)
     zip64_eocdr = StringIO.new(zip64_eocdr)
     skip_ahead_2(zip64_eocdr) # version made by
     skip_ahead_2(zip64_eocdr) # version needed to extract
@@ -1060,6 +1064,16 @@ class ZipKit::FileReader
     4 + # Size of the central directory
     4 # Start of the central directory offset
 
+  # What follows the signature and the record size
+  SIZE_OF_USABLE_ZIP64_EOCD_RECORD = 2 + # Version made by
+    2 + # Version needed to extract
+    4 + # Number of this disk
+    4 + # Number of the disk with the EOCD record
+    8 + # Number of entries in the central directory of this disk
+    8 + # Number of entries in the central directory total
+    8 + # Size of the central directory
+    8 # Start of the central directory offset
+
   def num_files_and_central_directory_offset(file_io, eocd_offset)
     seek(file_io, eocd_offset)
 
@@ -1080,7 +1094,7 @@ class ZipKit::FileReader
   private_constant :C_UINT4, :C_UINT2, :C_UINT8, :MAX_END_OF_CENTRAL_DIRECTORY_RECORD_SIZE,
     :LOCAL_HEADER_FIXED_FIELDS_UNPACKSPEC, :SIZE_OF_LOCAL_HEADER_FIXED_FIELDS,
     :CDIR_ENTRY_FIXED_FIELDS_UNPACKSPEC, :SIZE_OF_CDIR_ENTRY_FIXED_FIELDS, :MAX_SIZE_OF_CDIR_ENTRY,
-    :LOCAL_HEADER_READ_SIZE, :SIZE_OF_USABLE_EOCD_RECORD, :MAX_CENTRAL_DIRECTORY_SIZE_ERROR, :MAX_EOCD_CANDIDATES,
+    :LOCAL_HEADER_READ_SIZE, :SIZE_OF_USABLE_EOCD_RECORD, :SIZE_OF_USABLE_ZIP64_EOCD_RECORD, :MAX_CENTRAL_DIRECTORY_SIZE_ERROR, :MAX_EOCD_CANDIDATES,
     :SIZE_OF_EXTRA_FIELD_RECORD_HEADER
 
   # Is provided as a stub to be overridden in a subclass if you need it. Will report

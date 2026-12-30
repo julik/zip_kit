@@ -1477,6 +1477,14 @@ end, T.untyped)
 2 + # Number of entries in the central directory total
 4 + # Size of the central directory
 4, T.untyped)
+    SIZE_OF_USABLE_ZIP64_EOCD_RECORD = T.let(2 + # Version made by
+2 + # Version needed to extract
+4 + # Number of this disk
+4 + # Number of the disk with the EOCD record
+8 + # Number of entries in the central directory of this disk
+8 + # Number of entries in the central directory total
+8 + # Size of the central directory
+8, T.untyped)
 
     # sord duck - #tell looks like a duck type, replacing with untyped
     # sord duck - #seek looks like a duck type, replacing with untyped
