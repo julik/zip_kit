@@ -19,6 +19,11 @@ class ZipKit::FileReader::AnomalyDetector
     Anomaly::EOCDCommentSizeMismatch
   ].freeze
 
+  # If the EOCD record says there are no entries
+  EMPTY_ARCHIVE = [
+    Anomaly::HiddenCentralDirectory
+  ].freeze
+
   # Before reading the central directory into memory
   CENTRAL_DIRECTORY_LOCATION = [
     Anomaly::Zip64EOCDMismatch,

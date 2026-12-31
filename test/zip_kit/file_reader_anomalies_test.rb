@@ -46,6 +46,13 @@ class FileReaderAnomaliesTest < TestCase
     end
   end
 
+  context "HiddenCentralDirectory" do
+    test "needs another EOCD record which leads to files" do
+      assert_detects Anomaly::HiddenCentralDirectory, /says that it is empty, but .+ at offset 90/, hidden_eocd_offset: 90
+      refute_detects Anomaly::HiddenCentralDirectory, hidden_eocd_offset: nil
+    end
+  end
+
   context "MultipleEOCDRecords" do
     test "counts everything which looks like an EOCD record" do
       assert_detects Anomaly::MultipleEOCDRecords, /There are 2 possible/, eocd_offsets: [10, 90]
