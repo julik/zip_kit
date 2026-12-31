@@ -1,6 +1,6 @@
 ## Unreleased
 
-* Make `read_zip_structure` read archives with something appended to them (like padding, or a multipart boundary), with a wrong comment size, or with the last 1 or 2 bytes missing. It used to raise `MissingEOCD`. The end of central directory record has to be within the last 64 KB and lead to an actual central directory. The archive gets a `FileReader::Anomaly::EOCDCommentSizeMismatch` recorded, use `SanityCheck.default.raise_on(:eocd_comment_size_mismatch)` to refuse those.
+* Make `read_zip_structure` read archives with something appended to them (like padding, or a multipart boundary), with a wrong comment size, or with the last 1 or 2 bytes missing. It used to raise `MissingEOCD`. The end of central directory record has to be within the last 64 KB, lead to an actual central directory and be the last one, so several archives glued together still raise. The archive gets a `FileReader::Anomaly::EOCDCommentSizeMismatch` recorded, use `SanityCheck.default.raise_on(:eocd_comment_size_mismatch)` to refuse those.
 * Do not read the entire Zip64 end of central directory record, only the fields we use. The size of the record comes from the archive, and a crafted one could make `FileReader` read almost all of the archive into memory.
 
 ## 6.6.0

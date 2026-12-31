@@ -860,13 +860,19 @@ class ZipKit::FileReader
   # a record which leads to a central directory
   def find_damaged_eocd_offset(io, tail, tail_offset, detector)
     # With Zip64 a record can lead to a central directory even if all but its signature is missing
-    eocd_offsets = all_indices_of_substr_in_str([0x06054b50].pack("V"), tail)
-      .select { |idx| idx + SIZE_OF_USABLE_EOCD_RECORD <= tail.bytesize }
-      .map { |idx| tail_offset + idx }
+    signature_offsets = all_indices_of_substr_in_str([0x06054b50].pack("V"), tail).map { |idx| tail_offset + idx }
+    eocd_offsets = signature_offsets.select { |offset| offset + SIZE_OF_USABLE_EOCD_RECORD <= tail_offset + tail.bytesize }
     usable = eocd_offsets.last(MAX_EOCD_CANDIDATES).select { |offset| eocd_leads_to_central_directory?(io, offset) }
     raise MissingEOCD if usable.empty?
 
     eocd_offset = usable.last
+    # The offsets in an archive which got appended to another one count from its own start, so its record leads nowhere.
+    # Picking the first archive then would be a guess
+    if signature_offsets.last > eocd_offset
+      raise InvalidStructure, "The end of central directory record at offset #{eocd_offset} is followed by another one at #{signature_offsets.last}, " \
+        "which does not lead to a central directory. These are likely several archives glued together"
+    end
+
     after_fixed_fields = eocd_offset - tail_offset + SIZE_OF_USABLE_EOCD_RECORD
     # Archives stored inside of this one have EOCD records too, and there can be hundreds of them (think Word documents).
     # Those are all in front of the central directory

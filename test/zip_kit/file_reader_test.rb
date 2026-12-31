@@ -270,11 +270,23 @@ class FileReaderTest < TestCase
       assert_reads_damaged zip_with_files([]) + ("\0".b * 10), filenames: []
     end
 
-    test "ignores an EOCD signature in the appended data which leads nowhere" do
-      archive = ZipKit::FileReader.read_zip_structure(io: StringIO.new(zip_with_files + "PK\x05\x06 and more junk after it".b))
+    test "refuses several archives glued together" do
+      first, second = zip_with_files, zip_with_files(["c.txt"])
+      # The second one is intact, has something after it, or is cut short
+      [second, second + "junk".b, second.byteslice(0..-2), second.byteslice(0..-10)].each do |appended|
+        [:raise, :record].each do |validate|
+          assert_raises(ZipKit::FileReader::InvalidStructure) do
+            ZipKit::FileReader.read_zip_structure(io: StringIO.new(first + appended), validate: validate)
+          end
+        end
+      end
+    end
 
-      assert_equal ["a.txt", "b.txt"], archive.map(&:filename)
-      assert_equal [:multiple_eocd_records, :eocd_comment_size_mismatch], archive.anomalies.map(&:kind)
+    test "refuses an EOCD signature in the appended data" do
+      error = assert_raises(ZipKit::FileReader::InvalidStructure) do
+        ZipKit::FileReader.read_zip_structure(io: StringIO.new(zip_with_files + "PK\x05\x06 and more junk after it".b))
+      end
+      assert_match(/glued together/, error.message)
     end
 
     test "reads an archive with hundreds of stored archives inside" do
