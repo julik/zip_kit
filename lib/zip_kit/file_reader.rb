@@ -395,13 +395,7 @@ class ZipKit::FileReader
     zip_file_size = io.size
     eocd_offset = get_eocd_offset(io, zip_file_size, detector)
 
-    zip64_end_of_cdir_location = get_zip64_eocd_location(io, eocd_offset)
-    num_files, cdir_location, cdir_size =
-      if zip64_end_of_cdir_location
-        num_files_and_central_directory_offset_zip64(io, zip64_end_of_cdir_location, eocd_offset)
-      else
-        num_files_and_central_directory_offset(io, eocd_offset)
-      end
+    num_files, cdir_location, cdir_size, zip64_end_of_cdir_location = read_end_of_central_directory(io, eocd_offset)
 
     # The central directory has to end before the Zip64 EOCD record, or before the EOCD if there is none
     cdir_end = zip64_end_of_cdir_location || eocd_offset
@@ -837,9 +831,13 @@ class ZipKit::FileReader
     str_containing_eocd_record = file_io.read(MAX_END_OF_CENTRAL_DIRECTORY_RECORD_SIZE)
     raise MissingEOCD if str_containing_eocd_record.nil? # Empty IO
     eocd_offsets = locate_eocd_signatures(str_containing_eocd_record).map { |idx| implied_position_of_eocd_record + idx }
-    raise MissingEOCD if eocd_offsets.empty?
 
-    eocd_offset = pick_eocd_offset(file_io, eocd_offsets, detector)
+    eocd_offset =
+      if eocd_offsets.empty?
+        find_damaged_eocd_offset(file_io, str_containing_eocd_record, implied_position_of_eocd_record, detector)
+      else
+        pick_eocd_offset(file_io, eocd_offsets, detector)
+      end
     log do
       "Found EOCD signature at offset %<offset>d" % {offset: eocd_offset}
     end
@@ -858,14 +856,50 @@ class ZipKit::FileReader
     usable.first || eocd_offsets.first
   end
 
-  def eocd_leads_to_central_directory?(io, eocd_offset)
+  # Without a comment of the right size the signature alone proves nothing, so only accept
+  # a record which leads to a central directory
+  def find_damaged_eocd_offset(io, tail, tail_offset, detector)
+    # With Zip64 a record can lead to a central directory even if all but its signature is missing
+    signature_offsets = all_indices_of_substr_in_str([0x06054b50].pack("V"), tail).map { |idx| tail_offset + idx }
+    eocd_offsets = signature_offsets.select { |offset| offset + SIZE_OF_USABLE_EOCD_RECORD <= tail_offset + tail.bytesize }
+    usable = eocd_offsets.last(MAX_EOCD_CANDIDATES).select { |offset| eocd_leads_to_central_directory?(io, offset) }
+    raise MissingEOCD if usable.empty?
+
+    eocd_offset = usable.last
+    # The offsets in an archive which got appended to another one count from its own start, so its record leads nowhere.
+    # Picking the first archive then would be a guess
+    if signature_offsets.last > eocd_offset
+      raise InvalidStructure, "The end of central directory record at offset #{eocd_offset} is followed by another one at #{signature_offsets.last}, " \
+        "which does not lead to a central directory. These are likely several archives glued together"
+    end
+
+    after_fixed_fields = eocd_offset - tail_offset + SIZE_OF_USABLE_EOCD_RECORD
+    # Archives stored inside of this one have EOCD records too, and there can be hundreds of them (think Word documents).
+    # Those are all in front of the central directory
+    _num_files, cdir_location = read_end_of_central_directory(io, eocd_offset)
+    detector.detect(AnomalyDetector::DAMAGED_END_OF_ARCHIVE,
+      eocd_offsets: eocd_offsets.select { |offset| offset >= cdir_location },
+      usable_eocd_offsets: usable,
+      max_eocd_candidates: MAX_EOCD_CANDIDATES,
+      declared_comment_size: tail.unpack1("@#{after_fixed_fields}v"),
+      actual_comment_size: tail.bytesize - after_fixed_fields - 2)
+    eocd_offset
+  end
+
+  # The last value is the offset of the Zip64 EOCD record, or nil if there is none
+  def read_end_of_central_directory(io, eocd_offset)
     zip64_eocd_offset = get_zip64_eocd_location(io, eocd_offset)
-    num_files, cdir_location, _cdir_size =
+    num_files, cdir_location, cdir_size =
       if zip64_eocd_offset
         num_files_and_central_directory_offset_zip64(io, zip64_eocd_offset, eocd_offset)
       else
         num_files_and_central_directory_offset(io, eocd_offset)
       end
+    [num_files, cdir_location, cdir_size, zip64_eocd_offset]
+  end
+
+  def eocd_leads_to_central_directory?(io, eocd_offset)
+    num_files, cdir_location, _cdir_size, zip64_eocd_offset = read_end_of_central_directory(io, eocd_offset)
     cdir_end = zip64_eocd_offset || eocd_offset
     return cdir_location == cdir_end if num_files.zero?
     central_directory_at?(io, cdir_location, cdir_end)
@@ -962,7 +996,11 @@ class ZipKit::FileReader
     if zip64_eocdr_size > zip64_eocd_locator_offset - io.tell
       raise InvalidStructure, "The Zip64 EOCD record size #{zip64_eocdr_size} does not fit in front of the Zip64 EOCD locator"
     end
-    zip64_eocdr = read_n(io, zip64_eocdr_size) # Reading in bulk is cheaper
+    if zip64_eocdr_size < SIZE_OF_USABLE_ZIP64_EOCD_RECORD
+      raise InvalidStructure, "The Zip64 EOCD record size #{zip64_eocdr_size} is too small"
+    end
+    # The record can claim to take up the entire archive, so only read the fields we need
+    zip64_eocdr = read_n(io, SIZE_OF_USABLE_ZIP64_EOCD_RECORD)
     zip64_eocdr = StringIO.new(zip64_eocdr)
     skip_ahead_2(zip64_eocdr) # version made by
     skip_ahead_2(zip64_eocdr) # version needed to extract
@@ -1038,6 +1076,16 @@ class ZipKit::FileReader
     4 + # Size of the central directory
     4 # Start of the central directory offset
 
+  # What follows the signature and the record size
+  SIZE_OF_USABLE_ZIP64_EOCD_RECORD = 2 + # Version made by
+    2 + # Version needed to extract
+    4 + # Number of this disk
+    4 + # Number of the disk with the EOCD record
+    8 + # Number of entries in the central directory of this disk
+    8 + # Number of entries in the central directory total
+    8 + # Size of the central directory
+    8 # Start of the central directory offset
+
   def num_files_and_central_directory_offset(file_io, eocd_offset)
     seek(file_io, eocd_offset)
 
@@ -1058,7 +1106,7 @@ class ZipKit::FileReader
   private_constant :C_UINT4, :C_UINT2, :C_UINT8, :MAX_END_OF_CENTRAL_DIRECTORY_RECORD_SIZE,
     :LOCAL_HEADER_FIXED_FIELDS_UNPACKSPEC, :SIZE_OF_LOCAL_HEADER_FIXED_FIELDS,
     :CDIR_ENTRY_FIXED_FIELDS_UNPACKSPEC, :SIZE_OF_CDIR_ENTRY_FIXED_FIELDS, :MAX_SIZE_OF_CDIR_ENTRY,
-    :LOCAL_HEADER_READ_SIZE, :SIZE_OF_USABLE_EOCD_RECORD, :MAX_CENTRAL_DIRECTORY_SIZE_ERROR, :MAX_EOCD_CANDIDATES,
+    :LOCAL_HEADER_READ_SIZE, :SIZE_OF_USABLE_EOCD_RECORD, :SIZE_OF_USABLE_ZIP64_EOCD_RECORD, :MAX_CENTRAL_DIRECTORY_SIZE_ERROR, :MAX_EOCD_CANDIDATES,
     :SIZE_OF_EXTRA_FIELD_RECORD_HEADER
 
   # Is provided as a stub to be overridden in a subclass if you need it. Will report
